@@ -36,7 +36,7 @@ sudo submeld-probe install
 
 - 在两种系统上运行 `submeld-probe status` 可查看服务状态和开机自启状态。
 - Windows 的日志和本地报告分别位于 `%ProgramData%\SubMeldProbe\logs` 和 `%ProgramData%\SubMeldProbe\reports`。Linux 使用 `journalctl -u submeld-probe.service` 查看日志，本地报告在 `/var/lib/submeld-probe/reports/`。
-- 更新时先升级工作台，再从工作台下载探针安装包，在任务空闲时重新运行本系统的两条安装命令。探针 2.0.1 使用协议 4 上报细分判据（含 Antigravity 检测），新版工作台兼容 2.0.0 探针报告，已有配对可以沿用。
+- 更新时先升级工作台，再从工作台下载探针安装包，在任务空闲时重新运行本系统的两条安装命令。探针 2.0.2 使用协议 4 上报真实外网连通、送中排除与流式下载指标（含 Antigravity 检测），新版工作台兼容 2.0.0+ 探针报告，已有配对可以沿用。
 - 要更换电脑，在工作台展开常驻探针并选择「解除配对」。这台探针的待执行和运行中任务会取消。新电脑使用新的配对链接。已安装的电脑可以运行 `submeld-probe install --pair` 重新登记。Linux 安装、更新和卸载命令前加 `sudo`。
 - 卸载时先运行 `submeld-probe uninstall`，再运行 `npm uninstall --global submeld-quality-probe`。已有报告保存在数据目录。电脑离线卸载时，还需在工作台解除原配对。
 
@@ -44,12 +44,12 @@ sudo submeld-probe install
 
 | 指标 | 测量方法 |
 | --- | --- |
-| 可用性与延迟 | 每个节点先预热一次，再建立 2–8 次新连接到 Google 的 `generate_204`。建连和 TLS 握手共用 6 秒预算，握手后另给响应 3 秒。任一正式采样取得 HTTPS 204 即判可用。 |
+| 可用性与延迟 | 每个节点先预热一次，再通过 HTTP/2（自动回退 HTTP/1.1）建立 2–8 次新连接到 `https://www.google.com/generate_204`。建连和 TLS 握手共用 6 秒预算，握手后另给响应 3 秒。正式采样取得 204 后，进一步校验 `www.google.com/robots.txt`、`www.youtube.com/robots.txt` 与 `redirector.googlevideo.com/report_mapping` 的真实响应体以排除伪造 204 与大包阻断。入口预解析自动忽略 `198.18.0.0/15` 等 Fake-IP。 |
 | TLS RTT | 完成 HTTP CONNECT 后开始计时，到 TLS 握手成功为止。报告保存每轮数据及成功握手的中位数，单位为毫秒。 |
-| HTTPS 延迟 | 从建立本地代理连接到收到目标 204 响应头的耗时，汇总成功样本的中位数。失败详情区分未完成握手、握手后未收到响应头、收到其他 HTTP 状态码。 |
+| HTTPS 延迟 | 从建立本地代理连接到收到目标 204 响应头的耗时，汇总成功样本的中位数。失败详情区分未完成握手、握手后未收到响应头、收到其他 HTTP 状态码、真实外网内容校验失败（`site_blocked`）与送中/境内出口（`cn_exit`）。 |
 | 抖动与丢包率 | 抖动取相邻成功 HTTPS 样本耗时差的绝对值均值。丢包率采用失败 HTTPS 请求数除以正式采样数。样本不足时相应指标为 `null`。 |
-| 出口 | 可用节点通过 Cloudflare trace 读取 IP 和地区，首次预算 5 秒，连接失败后可再试 3 秒，仍无结果时查询 IPinfo。缺少出口地区时，至少两个 AI 入口给出地区且所有已知地区一致，工作台才标为推定地区。原始报告保留实际采集到的 IP。 |
-| 下载 | 在延迟阶段结束后，使用 1–2 路并发从 Cloudflare Speed Test 流式下载。读取响应正文达到字节上限或总耗时达到上限即关闭流。平均速度包含建连，最高速度取各时段速率的最大值，最后不足一秒按实际时长计算。 |
+| 出口与送中排除 | 通过 Cloudflare trace（回退 IPinfo）读取 IP 和地区；出口为 `CN` 的节点直接判为不可用（`cn_exit`）。其余可用节点按 Google 出口 IP 去重后检测一次 `www.youtube.com/premium`，若识别为送中（`CN` 或跳转 `google.cn`）则整组标记 `cn_exit` 并排除，避免对共享出口高频请求触发风控。 |
+| 下载与视频流质量 | 在延迟与真连通阶段结束后，使用 1–2 路并发默认从 Google 边缘（`dl.google.com`，首字节失败回退 Cloudflare Speed Test）持续流式拉取（默认 10 秒 / 16 MiB）。记录平均速度、最高速度、各秒速率，以及首字节耗时（`ttfbMs`）、前 512 KiB 起播缓冲耗时（`startupMs`）和 1 秒窗口跌破 64 KiB/s 的卡顿次数（`stalls`）。 |
 | 流量 | `speed.bytes` 是已读取的下载正文。TLS 与代理协议开销、延迟采样、出口查询和 AI 探测会产生额外网络流量。 |
 
 ## AI 平台判定

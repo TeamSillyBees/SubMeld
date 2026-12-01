@@ -464,7 +464,7 @@ export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: Provider
         const config = { name: group.name, type: group.type, proxies: group.members.map(member => member.name), ...(settings.disableUdp ? { 'disable-udp': true } : {}) }
         if (group.type === 'select') return config
         return {
-          ...config, url: settings.testUrl || 'https://cp.cloudflare.com/generate_204',
+          ...config, url: settings.testUrl || 'https://www.google.com/generate_204',
           interval: settings.seconds, lazy: settings.lazy,
           ...(group.type === 'url-test' && settings.tolerance != null ? { tolerance: settings.tolerance } : {}),
           ...(group.type === 'load-balance' ? { strategy: settings.strategy } : {}),

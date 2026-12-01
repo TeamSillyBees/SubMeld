@@ -4,7 +4,7 @@ export { maxQualityNodes, qualityDefaults, surfaces, surfaceNames } from './qual
 export type { Surface } from './quality-options.ts'
 
 const integer = (min: number, max: number) => z.number().int().min(min).max(max)
-export const qualityRowErrors = ['invalid_node', 'no_response', 'https_no_response', 'unexpected_status', 'info_node'] as const
+export const qualityRowErrors = ['invalid_node', 'no_response', 'https_no_response', 'unexpected_status', 'info_node', 'site_blocked', 'cn_exit'] as const
 export const qualityConfig = z.strictObject({
   basic: z.boolean().default(true),
   rounds: integer(2, 8), concurrency: integer(1, 12), bandwidth: z.boolean(),
@@ -27,6 +27,7 @@ export type LatencySample = z.infer<typeof latencySample>
 const speedReading = z.strictObject({
   bytes: integer(0, 32 * 1024 ** 2), elapsedMs: ms, averageBps: z.number().nonnegative(), peakBps: z.number().nonnegative(),
   perSecondBps: z.array(z.number().nonnegative()).max(15), stop: z.enum(['bytes', 'duration', 'end', 'error']),
+  ttfbMs: ms.nullable().optional(), startupMs: ms.nullable().optional(), stalls: integer(0, 15).optional(),
 })
 export type SpeedReading = z.infer<typeof speedReading>
 export const qualityKey = z.string().regex(/^[A-Za-z0-9_-]{8,64}\/[A-Za-z0-9_-]{8,64}$/)

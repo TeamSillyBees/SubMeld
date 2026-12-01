@@ -32,7 +32,7 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(dialog.getByLabel('检测范围')).toHaveValue('selected')
     await dialog.getByLabel('检测范围').selectOption('filtered')
     await dialog.getByRole('switch', { name: '下载测速' }).click()
-    await expect(dialog.getByText('205 个节点 · 下载最多 820 MiB')).toBeVisible()
+    await expect(dialog.getByText('205 个节点 · 下载最多 3.2 GiB')).toBeVisible()
     const captures = process.env.SUBMELD_QUALITY_SHOTS
     async function capture(name: string) {
       if (!captures) return

@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import http2 from 'node:http2'
 import dns from 'node:dns/promises'
 import https from 'node:https'
 import net, { type AddressInfo } from 'node:net'
@@ -267,6 +268,7 @@ test('real Mihomo isolates 205 nodes, discards invalid configurations and enforc
     assert.ok(slow.bytes > 0 && slow.bytes < 1024 ** 2)
     assert.equal(slow.perSecondBps.length, 4)
     assert.ok(slow.elapsedMs <= 4000)
+    assert.ok((slow.stalls ?? 0) >= 2)
     const ai = await inspectPlatforms(route.outlet, 'JP', signal)
     assert.ok(surfaces.every(s => ai[s].state === 'network_error' && !ai[s].needsReview))
   })
@@ -297,5 +299,139 @@ test('cancelling a full-size assignment releases every group of isolated listene
     socket.listen(ports[index], '127.0.0.1')
     await once(socket, 'listening')
     await new Promise<void>(done => socket.close(() => done()))
+  }
+})
+
+test('real Mihomo negotiates HTTP/2, rejects fake-204 & CN/YouTube-CN nodes with exit-IP deduplication, and captures streaming QoE', { skip, timeout: 120_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'submeld-probe-realconn-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const config = join(dir, 'openssl.cnf')
+  await writeFile(config, '[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=fixture.invalid\n[ext]\nbasicConstraints=critical,CA:true\nsubjectAltName=DNS:fixture.invalid\n')
+  execFileSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', config,
+    '-keyout', join(dir, 'key'), '-out', join(dir, 'cert')], { windowsHide: true, stdio: 'ignore' })
+  const cert = await readFile(join(dir, 'cert'))
+  const key = await readFile(join(dir, 'key'))
+  const previousTrust = tls.getCACertificates()
+  tls.setDefaultCACertificates([...previousTrust, cert])
+  t.after(() => tls.setDefaultCACertificates(previousTrust))
+
+  const stats = { h2Requests: 0, ytChecksByMode: new Map<string, number>(), downloads: 0 }
+  async function origin(mode: 'good' | 'fake204' | 'cnExit' | 'ytCn') {
+    const server = http2.createSecureServer({ cert, key, allowHTTP1: true }, (req, res) => {
+      if (req.httpVersionMajor === 2) stats.h2Requests++
+      const url = new URL(req.url!, 'https://fixture.invalid')
+      if (url.pathname === '/latency') {
+        res.writeHead(204).end()
+      } else if (url.pathname === '/google-robots') {
+        if (mode === 'fake204') { res.writeHead(200).end('tiny'); return }
+        res.writeHead(200).end('User-agent: *\nDisallow: /search\n' + 'x'.repeat(600))
+      } else if (url.pathname === '/yt-robots') {
+        res.writeHead(200).end('# robots.txt file for YouTube\nUser-agent: *\n' + 'y'.repeat(300))
+      } else if (url.pathname === '/video-map') {
+        const ip = mode === 'ytCn' ? '198.51.100.9' : mode === 'cnExit' ? '198.51.100.8' : '198.51.100.7'
+        res.writeHead(200).end(`${ip} => nrt12s28`)
+      } else if (url.pathname === '/yt-region') {
+        stats.ytChecksByMode.set(mode, (stats.ytChecksByMode.get(mode) ?? 0) + 1)
+        if (mode === 'ytCn') res.writeHead(200).end('<html>{"INNERTUBE_CONTEXT_GL":"CN"}</html>')
+        else res.writeHead(200).end('<html>{"INNERTUBE_CONTEXT_GL":"JP"}</html>')
+      } else if (url.pathname === '/exit') {
+        const loc = mode === 'cnExit' ? 'CN' : mode === 'ytCn' ? 'HK' : 'JP'
+        const ip = mode === 'ytCn' ? '192.0.2.90' : mode === 'cnExit' ? '192.0.2.80' : '192.0.2.70'
+        res.writeHead(200).end(`ip=${ip}\nloc=${loc}\n`)
+      } else if (url.pathname === '/download') {
+        stats.downloads++
+        res.writeHead(206).end(Buffer.alloc(Number(url.searchParams.get('bytes'))))
+      } else {
+        res.writeHead(404).end()
+      }
+    })
+    const port = await listen(server)
+    t.after(cleanupServer(server))
+    return port
+  }
+  const ports = {
+    good: await origin('good'),
+    fake204: await origin('fake204'),
+    cnExit: await origin('cnExit'),
+    ytCn: await origin('ytCn'),
+  }
+  const outbound = http.createServer()
+  outbound.on('connect', (req, client) => {
+    const mode = Buffer.from((req.headers['proxy-authorization'] ?? '').slice(6), 'base64').toString().split(':')[0] as keyof typeof ports
+    const upstream = net.connect(ports[mode], '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection established\r\n\r\n')
+      client.pipe(upstream).pipe(client)
+    })
+    upstream.on('error', () => client.destroy())
+    client.on('error', () => upstream.destroy())
+    client.on('close', () => upstream.destroy())
+  })
+  const port = await listen(outbound)
+  t.after(cleanupServer(outbound))
+
+  const mkNode = (id: string, mode: keyof typeof ports) => ({
+    key: 'realconn/' + id.padEnd(8, '0'),
+    name: id,
+    sourceName: '测试',
+    connection: { type: 'http', server: '127.0.0.1', port, username: mode, password: id },
+  })
+  const nodes = [
+    mkNode('good1', 'good'),
+    mkNode('fake1', 'fake204'),
+    mkNode('cn1', 'cnExit'),
+    mkNode('ytcn1', 'ytCn'),
+    mkNode('ytcn2', 'ytCn'),
+  ]
+  const endpoints = {
+    latency: 'https://fixture.invalid/latency',
+    verify: [
+      { url: 'https://fixture.invalid/google-robots', minBytes: 512, match: /^User-agent:/im },
+      { url: 'https://fixture.invalid/yt-robots', minBytes: 256, match: /User-agent:/i },
+    ],
+    videoMap: 'https://fixture.invalid/video-map',
+    youtubeRegion: 'https://fixture.invalid/yt-region',
+    exit: 'https://fixture.invalid/exit',
+    download: 'https://fixture.invalid/download',
+  }
+  const job: Assignment = {
+    schemaVersion: 1,
+    jobId: randomUUID(),
+    createdAt: new Date().toISOString(),
+    config: { ...qualityDefaults, rounds: 2, concurrency: 4, bandwidth: true, seconds: 2, mebibytes: 1, ai: false },
+    nodes,
+  }
+  const report = await run(job, binary, AbortSignal.timeout(60_000), () => {}, endpoints)
+  assert.ok(reportSchema.safeParse(report).success)
+  assert.ok(stats.h2Requests > 0, 'viaOutlet must negotiate HTTP/2 when supported by target')
+  const byKey = new Map(report.results.map(r => [r.key, r]))
+
+  const good = byKey.get(nodes[0].key)!
+  assert.equal(good.available, true)
+  assert.equal(good.error, null)
+  assert.equal(good.speed?.bytes, 1024 ** 2)
+  assert.equal(typeof good.speed?.ttfbMs, 'number')
+  assert.equal(typeof good.speed?.startupMs, 'number')
+  assert.equal(good.speed?.stalls, 0)
+
+  const fake = byKey.get(nodes[1].key)!
+  assert.equal(fake.available, false)
+  assert.equal(fake.error, 'site_blocked')
+  assert.equal(fake.speed, null)
+
+  const cn = byKey.get(nodes[2].key)!
+  assert.equal(cn.available, false)
+  assert.equal(cn.error, 'cn_exit')
+  assert.equal(cn.speed, null)
+
+  // Both ytCn nodes share googleSeenIp 198.51.100.9 => youtubeRegion must only be queried once and both marked cn_exit
+  assert.equal(stats.ytChecksByMode.get('ytCn'), 1)
+  assert.equal(stats.ytChecksByMode.get('good'), 1)
+  assert.equal(stats.downloads, 1)
+  for (const k of [nodes[3].key, nodes[4].key]) {
+    const r = byKey.get(k)!
+    assert.equal(r.available, false)
+    assert.equal(r.error, 'cn_exit')
+    assert.equal(r.exit?.region, 'HK')
+    assert.equal(r.speed, null)
   }
 })

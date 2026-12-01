@@ -6,10 +6,15 @@ import type { QualityNode } from '../shared/quality.ts'
 const privateAddresses = new BlockList()
 for (const [ip, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const) privateAddresses.addSubnet(ip, prefix)
 for (const [ip, prefix] of [['::', 96], ['fc00::', 7], ['fe80::', 10]] as const) privateAddresses.addSubnet(ip, prefix, 'ipv6')
+const fakeIpAddresses = new BlockList()
+fakeIpAddresses.addSubnet('198.18.0.0', 15)
+fakeIpAddresses.addSubnet('fdfe:dcba:9876::', 48, 'ipv6')
+const isPrivateIp = (address: string) => privateAddresses.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4')
+const isFakeIp = (address: string) => fakeIpAddresses.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4')
 const udpOnly = new Set(['hysteria', 'hysteria2', 'tuic', 'wireguard'])
 
 async function sampleDns(host: string, signal: AbortSignal) {
-  const answers = await Promise.all(['1.1.1.1', '8.8.8.8', '9.9.9.9'].map(async server => {
+  const answers = await Promise.all(['223.5.5.5', '119.29.29.29', '1.1.1.1', '8.8.8.8'].map(async server => {
     const resolver = new dns.Resolver({ timeout: 1200, tries: 1 })
     resolver.setServers([server])
     const cancel = () => resolver.cancel()
@@ -69,12 +74,13 @@ export async function entryHosts(nodes: QualityNode[], signal: AbortSignal) {
           .finally(() => timeout.removeEventListener('abort', stop))
       })
       signal.throwIfAborted()
-      let ip = await reachable(system, ports, signal)
+      const usableSystem = system.filter(a => !isFakeIp(a))
+      let ip = await reachable(usableSystem, ports, signal)
       const local = !host.includes('.') || /\.(?:localhost|local|lan|internal|invalid|test|example|onion|home\.arpa)$/.test(host) ||
-        system.some(a => privateAddresses.check(a, isIP(a) === 6 ? 'ipv6' : 'ipv4'))
+        usableSystem.some(isPrivateIp)
       if (!ip && !local) {
         const answers = await sampleDns(host, signal)
-        ip = await reachable(answers.filter(a => !privateAddresses.check(a, isIP(a) === 6 ? 'ipv6' : 'ipv4')), ports, signal)
+        ip = await reachable(answers.filter(a => !isPrivateIp(a) && !isFakeIp(a)), ports, signal)
       }
       if (ip) hosts[host] = ip
     }

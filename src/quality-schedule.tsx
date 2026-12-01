@@ -325,7 +325,7 @@ export function QualitySchedulePanel({
     <div className="settings-grid" inert={busy}>
       <Panel
         title={<>常规质量检测 <Badge tone={form.basic.enabled ? 'success' : 'neutral'}>{form.basic.enabled ? '已启用' : '未启用'}</Badge></>}
-        detail="测量 TLS/HTTPS 延迟、抖动、丢包率与出口 IP，并更新多轮统计可用率。"
+        detail="校验 Google/YouTube 真实连通性，测量延迟、抖动、丢包率并排除送中节点，更新多轮统计可用率。"
         actions={
           <Button size="small" icon={Play} busy={runningKind === 'basic'} disabled={busy || !loaded || dirty || !savedTargetReady || savedNodeCount === 0} onClick={() => void runNow('basic')}>
             立即执行常规检测
@@ -335,7 +335,7 @@ export function QualitySchedulePanel({
         <div className="panel-padding stack">
           <Toggle
             label="启用常规质量检测"
-            detail="按固定周期执行基础连通性与延迟采样（不执行 AI 解锁探测）。"
+            detail="按固定周期执行真实外网连通性、送中排除与延迟采样（不执行 AI 解锁探测）。"
             checked={form.basic.enabled}
             onChange={enabled => updateBasic('enabled', enabled)}
           />

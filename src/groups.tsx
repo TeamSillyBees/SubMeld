@@ -243,7 +243,7 @@ function GroupEditor({ group, onClose, inline, onCopy, onRemove, onDirtyChange, 
       <Disclosure title="高级组参数"><FieldGroup>
         {form.type !== 'select' && <>
           <FieldGroup className="form-grid">
-            <Field label="健康检查地址"><Input type="url" spellCheck={false} placeholder="https://cp.cloudflare.com/generate_204…" value={form.testUrl} onChange={event => update('testUrl', event.target.value)} /></Field>
+            <Field label="健康检查地址"><Input type="url" spellCheck={false} placeholder="https://www.google.com/generate_204…" value={form.testUrl} onChange={event => update('testUrl', event.target.value)} /></Field>
             <Field label="健康检查间隔（秒）"><Input type="number" min="10" max="86400" value={form.seconds} onChange={event => update('seconds', Number(event.target.value))} /></Field>
             {form.type === 'url-test' && <Field label="切换容差（毫秒）"><Input type="number" min="0" max="60000" value={form.tolerance ?? ''} placeholder="使用客户端默认值" onChange={event => update('tolerance', event.target.value === '' ? null : Number(event.target.value))} /></Field>}
             {form.type === 'load-balance' && <Field label="分配策略"><NativeSelect value={form.strategy} onChange={event => update('strategy', event.target.value as Group['strategy'])}>

@@ -140,11 +140,11 @@ function QualityDialog({ selected, filtered, close, supplement, bandwidth }: { s
         {!devices.length && <ProbeSetup devices={devices} refresh={refresh} onBusyChange={setProbeBusy} />}
         {targetDevice && <p className="field-note muted">最近心跳 {formatTime(targetDevice.lastSeenAt)}</p>}
         <section className="quality-section"><Toggle label="常规质量检测" checked={config.basic} onChange={v => setConfig(c => ({ ...c, basic: v, bandwidth: v ? c.bandwidth : false }))}
-          detail="测量 TLS 握手、HTTPS 延迟、丢包率与出口 IP，并更新多轮统计可用率。" />
+          detail="校验 Google 与 YouTube 真实连通性、测量 TLS/HTTPS 延迟与丢包率，自动排除送中节点并更新可用率。" />
           <FieldGroup className="form-grid">{config.basic && <NumberChoice label="采样轮数" value={config.rounds} options={[2, 3, 5, 8]} onChange={n => set('rounds', n)} unit=" 轮" />}
             <NumberChoice label="并行节点数" value={config.concurrency} options={[1, 3, 6, 8, 12]} onChange={n => set('concurrency', n)} /></FieldGroup></section>
         <section className="quality-section"><Toggle label="下载测速" checked={config.basic && config.bandwidth} disabled={!config.basic} onChange={v => set('bandwidth', v)}
-          detail="仅测可用节点，达到时长或流量上限即停止。" />
+          detail="仅测真连通节点，通过 Google 边缘持续拉流评估视频播放稳定性与带宽，达到时长或流量上限即停止。" />
           {config.basic && config.bandwidth && <FieldGroup className="form-grid three"><NumberChoice label="单节点流量" value={config.mebibytes} options={[1, 2, 4, 8, 16, 32]} unit=" MiB" onChange={n => set('mebibytes', n)} />
             <NumberChoice label="最长时长" value={config.seconds} options={[2, 5, 10, 15]} unit=" 秒" onChange={n => set('seconds', n)} />
             <NumberChoice label="下载并发" value={config.speedConcurrency} options={[1, 2]} onChange={n => set('speedConcurrency', n)} /></FieldGroup>}</section>

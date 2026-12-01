@@ -2,7 +2,7 @@ import type { AgentReport, Assignment, Progress, QualityRow } from '../shared/qu
 import { aiSkipReason, isSubscriptionNotice } from '../shared/quality-options.ts'
 import { withCore } from './core.ts'
 import { inspectPlatforms } from './ai.ts'
-import { measureExit, measureLatency, measureSpeed, summarize, targets } from './measure.ts'
+import { applyYoutubeRegion, measureBasicNode, measureExit, measureSpeed, measureYoutubeRegion, summarize, targets } from './measure.ts'
 
 async function pool<T>(items: T[], concurrency: number, signal: AbortSignal, work: (item: T) => Promise<void>) {
   let next = 0
@@ -26,17 +26,41 @@ export async function run(job: Assignment, binary: string, signal: AbortSignal, 
     let done = rows.size
     let alive = routes
     if (config.basic) {
+      const googleIps = new Map<string, string | null>()
       progress({ stage: 'latency', done, total: job.nodes.length })
       await pool(routes, config.concurrency, active, async ({ node, outlet }) => {
-        rows.set(node.key, await measureLatency(node.key, outlet, config, active, endpoints))
+        const { row, googleSeenIp } = await measureBasicNode(node.key, outlet, config, active, endpoints)
+        rows.set(node.key, row)
+        googleIps.set(node.key, googleSeenIp)
         progress({ stage: 'latency', done: ++done, total: job.nodes.length })
       })
       alive = routes.filter(({ node }) => rows.get(node.key)!.available)
+      if (endpoints.youtubeRegion && alive.length) {
+        const byGoogleExit = new Map<string, typeof alive>()
+        for (const route of alive) {
+          const row = rows.get(route.node.key)!
+          const groupKey = googleIps.get(route.node.key) ?? row.exit?.ip ?? route.node.key
+          const group = byGoogleExit.get(groupKey)
+          if (group) group.push(route)
+          else byGoogleExit.set(groupKey, [route])
+        }
+        await pool([...byGoogleExit.values()], Math.min(4, config.concurrency), active, async group => {
+          const probe = [...group].sort((a, b) => {
+            const ra = rows.get(a.node.key)!, rb = rows.get(b.node.key)!
+            return (ra.lossRate ?? 1) - (rb.lossRate ?? 1) || (ra.httpsMedianMs ?? Infinity) - (rb.httpsMedianMs ?? Infinity)
+          })[0]
+          const ytRegion = await measureYoutubeRegion(probe.outlet, active, endpoints.youtubeRegion!)
+          for (const { node } of group) {
+            applyYoutubeRegion(rows.get(node.key)!, ytRegion, googleIps.get(node.key) ?? null)
+          }
+        })
+        alive = routes.filter(({ node }) => rows.get(node.key)!.available)
+      }
       if (config.bandwidth) {
         done = 0
         progress({ stage: 'bandwidth', done, total: alive.length })
         await pool(alive, config.speedConcurrency, active, async ({ node, outlet }) => {
-          rows.get(node.key)!.speed = await measureSpeed(outlet, config, active, endpoints.download)
+          rows.get(node.key)!.speed = await measureSpeed(outlet, config, active, endpoints.download, endpoints.downloadFallback)
           progress({ stage: 'bandwidth', done: ++done, total: alive.length })
         })
       }

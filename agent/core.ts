@@ -68,7 +68,11 @@ async function withGroup<T>(binary: string, nodes: QualityNode[], signal: AbortS
   const base = { 'allow-lan': false, 'bind-address': host, 'mixed-port': 0, 'external-controller': '', 'log-level': 'info', mode: 'rule',
     ...(process.env.SUBMELD_PROBE_INTERFACE ? { 'interface-name': process.env.SUBMELD_PROBE_INTERFACE } : {}),
     tun: { enable: false }, dns: { enable: false }, profile: { 'store-selected': false }, rules: ['MATCH,REJECT'] }
-  const proxy = (node: QualityNode) => ({ ...node.connection, name: 'out-' + Buffer.from(node.key).toString('base64url') })
+  const proxy = (node: QualityNode) => ({
+    ...(node.connection.type === 'wireguard' ? { 'remote-dns-resolve': true, dns: ['1.1.1.1', '8.8.8.8'] } : {}),
+    ...node.connection,
+    name: 'out-' + Buffer.from(node.key).toString('base64url'),
+  })
   const invalid: QualityNode[] = []
   // A single malformed proxy must not discard the rest of a subscription.
   async function validate(batch: QualityNode[]): Promise<QualityNode[]> {

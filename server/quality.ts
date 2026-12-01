@@ -551,7 +551,12 @@ export function createQualityService(
           if (job.config.basic) {
             const successes = row.samples.filter(sample => sample.httpsMs !== null).length
             const skipReason = aiSkipReason(row)
-            if (row.available !== (successes > 0) || row.samples.length !== (row.error === 'invalid_node' || row.error === 'info_node' ? 0 : job.config.rounds)
+            const blockedAfterSample = row.error === 'site_blocked' || row.error === 'cn_exit'
+            const expectedAvailable = successes > 0 && !blockedAfterSample && row.exit?.region !== 'CN'
+            if ((blockedAfterSample && successes === 0)
+              || (row.available && row.error !== null)
+              || row.available !== expectedAvailable
+              || row.samples.length !== (row.error === 'invalid_node' || row.error === 'info_node' ? 0 : job.config.rounds)
               || Boolean(row.speed) !== (job.config.bandwidth && row.available)
               || (row.aiSkipped && (!job.config.ai || !row.available || row.aiSkipped !== skipReason))
               || Boolean(row.ai) !== (job.config.ai && row.available && !row.aiSkipped)

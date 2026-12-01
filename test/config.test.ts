@@ -75,7 +75,7 @@ test('regional url-test presets follow retained nodes across sources and refresh
     ['新加坡自动选择', ['狮城 03']],
     ['美国自动选择', ['[B] Seattle 04']],
   ])
-  assert.ok(exported.every(group => group.type === 'url-test' && group.interval === 300 && group.tolerance === 50))
+  assert.ok(exported.every(group => group.type === 'url-test' && group.interval === 300 && group.tolerance === 50 && (group as { url?: string }).url === 'https://www.google.com/generate_204'))
 
   data[b.id] = parse([node('SG05')])
   const refreshed = evaluate(draft, data, {}, true)

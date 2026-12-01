@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import dns from 'node:dns/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -11,7 +12,8 @@ import { parse } from 'yaml'
 import { Impit } from 'impit'
 import { applyExitRegionFallback, classify, googleRegion, inspectPlatforms, verifyGemini } from '../agent/ai.ts'
 import { parseInvite } from '../agent/device.ts'
-import { summarize } from '../agent/measure.ts'
+import { extractYoutubeRegion, summarize } from '../agent/measure.ts'
+import { entryHosts } from '../agent/preflight.ts'
 import { countryCode, countryFromLocation, unlistedRegions } from '../agent/regions.ts'
 import { exportBackup } from '../server/backup.ts'
 import { createQualityService, qualitySpaces } from '../server/quality.ts'
@@ -1437,4 +1439,72 @@ test('complete accepts 3-surface protocol v4 (2.0.0) probe AI report by backfill
   assert.deepEqual(service.latest(profile.id, deviceId)[nodes[0].key].ai?.results?.antigravity, {
     state: 'unknown', evidence: 'unrecognized', httpStatus: null, needsReview: true, providerRegion: null,
   })
+})
+
+test('extractYoutubeRegion identifies CN redirects/markers without false positives, and server validates site_blocked/cn_exit & preflight skips Fake-IP', async t => {
+  assert.equal(extractYoutubeRegion(302, 'https://www.google.cn/sorry', ''), 'CN')
+  assert.equal(extractYoutubeRegion(302, 'https://consent.youtube.com/m', ''), null)
+  assert.equal(extractYoutubeRegion(429, '', ''), null)
+  assert.equal(extractYoutubeRegion(200, '', '{"INNERTUBE_CONTEXT_GL":"CN"}'), 'CN')
+  assert.equal(extractYoutubeRegion(200, '', '{"countryCode":"CN"}'), 'CN')
+  assert.equal(extractYoutubeRegion(200, '', '{"INNERTUBE_CONTEXT_GL":"JP"}'), 'JP')
+  assert.equal(extractYoutubeRegion(200, '', '<html><script>location="https://www.google.cn/"</script></html>'), 'CN')
+
+  // Preflight must ignore Clash/Mihomo 198.18.0.0/15 Fake-IP entries returned by system DNS
+  t.mock.method(dns, 'lookup', async () => [{ address: '198.18.0.42', family: 4 }])
+  const hosts = await entryHosts(
+    [{ key: 'src00001/node0001', name: 'FakeIP Test', sourceName: 'S', connection: { type: 'http', server: 'fakeip-entry.invalid', port: 443 } }],
+    AbortSignal.timeout(2500),
+  )
+  assert.equal(hosts['fakeip-entry.invalid'], undefined)
+
+  // Server complete validation accepts site_blocked & cn_exit (counting as unavailable in availability window) and rejects forged available=true
+  const dir = await mkdtemp(join(tmpdir(), 'submeld-quality-real-conn-'))
+  const store = openStore(dir)
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }) })
+  const profile = { id: randomUUID() } as Profile
+  const nodes = [
+    { key: profile.id + '/node0001', name: 'Fake204', sourceName: 'S', connection: { type: 'http', server: 'localhost', port: 1 } },
+    { key: profile.id + '/node0002', name: 'CnExit', sourceName: 'S', connection: { type: 'http', server: 'localhost', port: 2 } },
+  ]
+  const service = createQualityService(store, (_, keys) => nodes.filter(n => keys.has(n.key)))
+  const secret = randomBytes(32).toString('base64url')
+  const worker = randomBytes(32).toString('base64url')
+  const ticket = parseInvite(service.invite(profile.id, 'https://submeld.test').pairing).ticket
+  service.agent('enroll', ticket, { profileId: profile.id, name: 'RealConn Probe', platform: 'linux', secret, capabilities })
+  const deviceId = service.devices(profile.id)[0].id
+
+  const queued = service.queue(profile, {
+    targetDeviceId: deviceId,
+    keys: nodes.map(n => n.key),
+    config: { ...qualityDefaults, basic: true, bandwidth: true, ai: false, rounds: 2 },
+  })
+  service.agent('poll', secret, { profileId: profile.id, worker, capabilities })
+  const samples = [{ tlsMs: 12, httpsMs: 40 }, { tlsMs: 14, httpsMs: 42 }]
+  const validRows: QualityRow[] = [
+    { key: nodes[0].key, available: false, error: 'site_blocked', samples, tlsMedianMs: 13, httpsMedianMs: 41, jitterMs: 2, lossRate: 0, exit: { ip: '192.0.2.10', region: 'JP' }, speed: null, ai: null },
+    { key: nodes[1].key, available: false, error: 'cn_exit', samples, tlsMedianMs: 13, httpsMedianMs: 41, jitterMs: 2, lossRate: 0, exit: { ip: '192.0.2.11', region: 'CN' }, speed: null, ai: null },
+  ]
+  const reportFor = (results: QualityRow[]) => ({
+    profileId: profile.id,
+    jobId: queued.id,
+    report: { schemaVersion: 1, jobId: queued.id, startedAt: queued.createdAt, finishedAt: queued.createdAt, results },
+  })
+  // Forged available: true on CN exit or site_blocked must be rejected
+  assert.throws(() => service.agent('complete', worker, reportFor([
+    { ...validRows[0], available: true, error: null },
+    { ...validRows[1], available: true, error: null },
+  ])), /结果超出本次检测配置/)
+  assert.throws(() => service.agent('complete', worker, reportFor([
+    { ...validRows[0], samples: [{ tlsMs: null, httpsMs: null }, { tlsMs: null, httpsMs: null }] },
+    validRows[1],
+  ])), /结果超出本次检测配置/)
+  assert.deepEqual(service.agent('complete', worker, reportFor(validRows)), { ok: true })
+  const latest = service.latest(profile.id, deviceId)
+  assert.equal(latest[nodes[0].key].basic?.available, false)
+  assert.equal(latest[nodes[0].key].basic?.error, 'site_blocked')
+  assert.deepEqual(latest[nodes[0].key].availability?.window, [false])
+  assert.equal(latest[nodes[1].key].basic?.available, false)
+  assert.equal(latest[nodes[1].key].basic?.error, 'cn_exit')
+  assert.deepEqual(latest[nodes[1].key].availability?.window, [false])
 })

@@ -289,3 +289,14 @@ test('per-group qualityDeviceId isolation, refreshQuality auto-versioning, clone
   assert.equal((restoredProfile.draft.groups[0].members[0] as { quality?: { minAvailability?: number } }).quality?.minAvailability, 0.7)
   assert.equal(store.list(space.latest).length, 0)
 })
+
+test('qualityReason excludes CN exit nodes by default unless CN is explicitly requested', () => {
+  const cnRow: NodeQuality = { ...reading, exitRegion: 'CN' }
+  const jpRow: NodeQuality = { ...reading, exitRegion: 'JP' }
+  assert.equal(qualityReason({ alive: true }, cnRow), 'region')
+  assert.equal(qualityReason({ maxLatencyMs: 250 }, cnRow), 'region')
+  assert.equal(qualityReason({ exitRegions: ['JP'] }, cnRow), 'region')
+  assert.equal(qualityReason({ exitRegions: ['CN'], excludeExitRegions: true }, cnRow), 'region')
+  assert.equal(qualityReason({ exitRegions: ['CN'] }, cnRow), null)
+  assert.equal(qualityReason({ alive: true }, jpRow), null)
+})

@@ -35,9 +35,20 @@ function exitLabel(row: Row) {
 function latencyError(row: Row) {
   if (row.error === 'info_node') return '已跳过订阅流量或到期提示条目。'
   if (row.error === 'invalid_node') return '独立核心无法加载此节点配置。'
+  if (row.error === 'site_blocked') return '已完成延迟采样，但 Google 或 YouTube 真实内容校验失败（疑似伪造 204 或大包阻断）。'
+  if (row.error === 'cn_exit') return '出口位于中国大陆或已被 Google / YouTube 标记为送中（CN），已判为不可用。'
   if (row.error === 'unexpected_status') return '目标已响应，但返回了 204 以外的状态码。'
   if (row.error === 'https_no_response') return 'TLS 握手成功，随后未收到 HTTPS 响应头。'
   return row.tlsMedianMs != null ? 'TLS 握手成功，本次未取得 HTTPS 204。' : '本次采样均未完成 TLS 握手。'
+}
+function videoQualityLabel(s: NonNullable<Row['speed']>) {
+  if (s.stop === 'error' || !s.bytes) return '不可播'
+  const mbps = s.averageBps * 8 / 1_000_000
+  const stalls = s.stalls ?? 0
+  if (mbps >= 25 && stalls === 0) return '4K 流畅'
+  if (mbps >= 8 && stalls === 0) return '1080P 流畅'
+  if (mbps >= 4 && stalls <= 1) return '720P 可播'
+  return '易卡顿'
 }
 function Metrics({ values }: { values: [string, string][] }) {
   return <dl className="quality-metrics">{values.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
@@ -69,7 +80,19 @@ function NodeDetail({ row, availability, back }: { row: Row; availability?: Avai
     ]} />
     {!!row.samples.length && <div><h4>各轮采样</h4><ol className="quality-samples">{row.samples.map((s, i) => <li key={i}>第 {i + 1} 轮 <span>TLS {ms(s.tlsMs)} · HTTPS {s.httpsMs === null ? s.httpStatus ?? '失败' : ms(s.httpsMs)}</span></li>)}</ol></div>}
     {row.speed && <section><h4>流式下载</h4>
-      <Metrics values={[['平均速度', speed(row.speed.averageBps)], ['最高速度', speed(row.speed.peakBps)], ['下载流量', byteSize(row.speed.bytes)], ['用时', (row.speed.elapsedMs / 1000).toFixed(2) + ' s']]} />
+      <Metrics values={[
+        ['平均速度', speed(row.speed.averageBps)],
+        ['最高速度', speed(row.speed.peakBps)],
+        ['下载流量', byteSize(row.speed.bytes)],
+        ['用时', (row.speed.elapsedMs / 1000).toFixed(2) + ' s'],
+        ...(row.speed.startupMs !== undefined || row.speed.stalls !== undefined
+          ? [
+              ['起播缓冲', ms(row.speed.startupMs ?? row.speed.ttfbMs ?? null)] as [string, string],
+              ['播放卡顿', (row.speed.stalls ?? 0) + ' 次'] as [string, string],
+              ['视频画质', videoQualityLabel(row.speed)] as [string, string],
+            ]
+          : []),
+      ]} />
       <p className="muted">{endReason[row.speed.stop]} · 各秒速率</p>
       <ol className="quality-samples">{row.speed.perSecondBps.map((rate, i) => <li key={i}>第 {i + 1} 秒 <span>{speed(rate)}</span></li>)}</ol>
     </section>}

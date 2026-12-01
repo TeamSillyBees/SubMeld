@@ -89,6 +89,7 @@ export function qualityReason(q: QualityCondition, r?: NodeQuality, config?: Qua
   const hasCriteria = q.alive || q.minAvailability != null || q.maxLatencyMs != null || q.maxLossRate != null || q.maxJitterMs != null || bandwidth != null || Boolean(reqSurfaces?.length) || Boolean(platforms?.length) || Boolean(q.exitRegions?.length)
   if (!r) return hasCriteria ? 'untested' : null
   if (!r.available && (q.alive || q.minAvailability == null) && hasCriteria) return 'unavailable'
+  if (hasCriteria && r.exitRegion === 'CN' && !(q.exitRegions?.includes('CN') && !q.excludeExitRegions)) return 'region'
   if (q.minAvailability != null && rate != null && rate < q.minAvailability) return 'availability'
   if (q.maxLatencyMs != null && r.httpsMs != null && r.httpsMs > q.maxLatencyMs) return 'latency'
   if (q.maxLossRate != null && r.lossRate != null && r.lossRate > q.maxLossRate) return 'loss'

@@ -338,9 +338,15 @@ test('real Mihomo negotiates HTTP/2, rejects fake-204 & CN/YouTube-CN nodes with
         const loc = mode === 'cnExit' ? 'CN' : mode === 'ytCn' ? 'HK' : 'JP'
         const ip = mode === 'ytCn' ? '192.0.2.90' : mode === 'cnExit' ? '192.0.2.80' : '192.0.2.70'
         res.writeHead(200).end(`ip=${ip}\nloc=${loc}\n`)
+      } else if (url.pathname === '/download-redirect') {
+        res.writeHead(302, { location: 'https://fixture.invalid/download?bytes=' + url.searchParams.get('bytes') }).end()
       } else if (url.pathname === '/download') {
         stats.downloads++
         res.writeHead(206).end(Buffer.alloc(Number(url.searchParams.get('bytes'))))
+      } else if (url.pathname === '/slow-h2') {
+        res.writeHead(206)
+        const timer = setInterval(() => { if (!res.destroyed) res.write(Buffer.alloc(512)) }, 120)
+        res.on('close', () => clearInterval(timer))
       } else {
         res.writeHead(404).end()
       }
@@ -391,7 +397,7 @@ test('real Mihomo negotiates HTTP/2, rejects fake-204 & CN/YouTube-CN nodes with
     videoMap: 'https://fixture.invalid/video-map',
     youtubeRegion: 'https://fixture.invalid/yt-region',
     exit: 'https://fixture.invalid/exit',
-    download: 'https://fixture.invalid/download',
+    download: 'https://fixture.invalid/download-redirect',
   }
   const job: Assignment = {
     schemaVersion: 1,
@@ -434,4 +440,17 @@ test('real Mihomo negotiates HTTP/2, rejects fake-204 & CN/YouTube-CN nodes with
     assert.equal(r.exit?.region, 'HK')
     assert.equal(r.speed, null)
   }
+
+  // Verify HTTP/2 slow stream reports stop === 'duration' when hitting the deadline
+  await withCore(binary, [nodes[0]], AbortSignal.timeout(30_000), async ([route], _, active) => {
+    const slowH2 = await measureSpeed(
+      route.outlet,
+      { ...qualityDefaults, rounds: 2, concurrency: 1, bandwidth: true, speedConcurrency: 1, seconds: 2, mebibytes: 4, ai: false },
+      active,
+      'https://fixture.invalid/slow-h2',
+    )
+    assert.equal(slowH2.stop, 'duration')
+    assert.ok(slowH2.bytes > 0 && slowH2.bytes < 4 * 1024 ** 2)
+    assert.ok((slowH2.stalls ?? 0) >= 1)
+  })
 })

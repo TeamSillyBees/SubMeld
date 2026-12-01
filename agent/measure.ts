@@ -33,7 +33,7 @@ export const targets: Targets = {
   youtubeRegion: 'https://www.youtube.com/premium?hl=en',
   exit: 'https://www.cloudflare.com/cdn-cgi/trace',
   exitFallback: 'https://ipinfo.io/json',
-  download: 'https://dl.google.com/chrome/mac/stable/GGRO/googlechrome.dmg',
+  download: 'https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg',
   downloadFallback: 'https://speed.cloudflare.com/__down',
 }
 const browserUserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
@@ -375,6 +375,17 @@ export async function measureLatency(key: string, outlet: Outlet, config: Qualit
   return row
 }
 
+function downloadRedirect(status: number | undefined, headers: Record<string, string | string[] | undefined>, base: string): string | null {
+  if (!status || ![301, 302, 303, 307, 308].includes(status)) return null
+  const raw = headers.location
+  const location = Array.isArray(raw) ? raw[0] : raw
+  if (!location) return null
+  try {
+    const next = new URL(location, base)
+    return next.protocol === 'https:' && !next.username && !next.password && !next.port ? next.href : null
+  } catch { return null }
+}
+
 export async function measureSpeed(
   outlet: Outlet,
   config: QualityConfig,
@@ -394,24 +405,35 @@ export async function measureSpeed(
   let startupMs: number | null = null
   let stop: SpeedReading['stop'] = 'end'
   const attempt = async (href: string): Promise<SpeedReading['stop']> => {
-    const url = new URL(href)
-    url.searchParams.set('bytes', String(limit))
+    let current = new URL(href)
+    const isCfSpeed = current.hostname === 'speed.cloudflare.com'
+    const requestBytes = isCfSpeed ? Math.min(limit, 8 * 1024 ** 2) : limit
+    current.searchParams.set('bytes', String(requestBytes))
+    const reqHeaders: Record<string, string> = isCfSpeed ? {} : { Range: 'bytes=0-' + (limit - 1) }
     let result: SpeedReading['stop'] = 'end'
     try {
-      await viaOutlet(outlet, url.href, active, async res => {
-        if (![200, 206].includes(res.statusCode ?? 0)) { result = 'error'; return }
-        for await (const chunk of res.body) {
-          const elapsed = performance.now() - start
-          if (elapsed >= duration) { result = 'duration'; break }
-          const count = Math.min(chunk.length, limit - bytes)
-          if (count > 0 && ttfbMs === null) ttfbMs = round(elapsed)
-          const bucket = Math.min(config.seconds - 1, Math.max(0, Math.floor(elapsed / 1000)))
-          buckets[bucket] += count
-          bytes += count
-          if (startupMs === null && bytes >= startupTarget) startupMs = round(elapsed)
-          if (bytes >= limit) { result = 'bytes'; break }
-        }
-      }, undefined, { Range: 'bytes=0-' + (limit - 1) })
+      for (let hop = 0; hop <= 2; hop++) {
+        const nextRedirect = await viaOutlet(outlet, current.href, active, async res => {
+          const redirect = hop < 2 ? downloadRedirect(res.statusCode, res.headers, current.href) : null
+          if (redirect) return redirect
+          if (![200, 206].includes(res.statusCode ?? 0)) { result = 'error'; return null }
+          for await (const chunk of res.body) {
+            const elapsed = performance.now() - start
+            if (elapsed >= duration) { result = 'duration'; break }
+            const count = Math.min(chunk.length, limit - bytes)
+            if (count > 0 && ttfbMs === null) ttfbMs = round(elapsed)
+            const bucket = Math.min(config.seconds - 1, Math.max(0, Math.floor(elapsed / 1000)))
+            buckets[bucket] += count
+            bytes += count
+            if (startupMs === null && bytes >= startupTarget) startupMs = round(elapsed)
+            if (bytes >= limit) { result = 'bytes'; break }
+          }
+          if (result === 'end' && deadline.aborted) result = 'duration'
+          return null
+        }, undefined, reqHeaders)
+        if (!nextRedirect) break
+        current = new URL(nextRedirect)
+      }
     } catch {
       signal.throwIfAborted()
       result = deadline.aborted ? 'duration' : 'error'

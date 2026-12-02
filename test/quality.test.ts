@@ -13,7 +13,8 @@ import { Impit } from 'impit'
 import { applyExitRegionFallback, classify, googleRegion, inspectPlatforms, verifyGemini } from '../agent/ai.ts'
 import { parseInvite } from '../agent/device.ts'
 import { extractYoutubeRegion, summarize } from '../agent/measure.ts'
-import { entryHosts } from '../agent/preflight.ts'
+import { resolveEntries } from '../agent/preflight.ts'
+import { appendRound } from '../shared/availability.ts'
 import { countryCode, countryFromLocation, unlistedRegions } from '../agent/regions.ts'
 import { exportBackup } from '../server/backup.ts'
 import { createQualityService, qualitySpaces } from '../server/quality.ts'
@@ -167,7 +168,9 @@ test('a paired PC claims queued jobs across disconnects and loses access immedia
   assert.equal(store.get(qualitySpaces(profile.id).inputs, offline.id), null)
 })
 
-test('compatibleProbe requires protocol v4 and agent v2.0.0+, rejecting legacy probes while preserving invite pairing', async t => {
+test('compatibleProbe accepts family-aware and v4 sample reports while preserving invite pairing', async t => {
+  assert.equal(compatibleProbe({ protocolVersion: 5, agentVersion: '2.1.0' }), true)
+  assert.equal(compatibleProbe({ protocolVersion: 4, agentVersion: '2.0.3' }), true)
   assert.equal(compatibleProbe({ protocolVersion: 4, agentVersion: '2.0.0' }), true)
   assert.equal(compatibleProbe({ protocolVersion: 4, agentVersion: '2.1.0' }), true)
   assert.equal(compatibleProbe({ protocolVersion: 3, agentVersion: '2.0.0' }), false)
@@ -659,7 +662,7 @@ test('quality-latest performs incremental field-level merge across basic/bandwid
   assert.equal(rec1.basic?.httpsMs, 50)
   assert.equal(rec1.speed?.speedMbps, 16)
   assert.equal(rec1.ai, null)
-  assert.deepEqual(rec1.availability?.window, [true])
+  assert.deepEqual(rec1.availability?.window, [{ success: 2, total: 2 }])
   assert.equal(rec1.availability?.rate, 1)
 
   await runJob([nodes[0].key], { ...qualityDefaults, basic: false, bandwidth: false, ai: true }, key => ({
@@ -671,7 +674,7 @@ test('quality-latest performs incremental field-level merge across basic/bandwid
   assert.equal(rec1.speed?.speedMbps, 16)
   assert.deepEqual(rec1.ai?.results, okAi)
   // AI-only run must NOT mutate availability window
-  assert.deepEqual(rec1.availability?.window, [true])
+  assert.deepEqual(rec1.availability?.window, [{ success: 2, total: 2 }])
 
   // Basic-only without bandwidth preserves both speed and ai while updating basic & availability
   await runJob([nodes[0].key], { ...qualityDefaults, basic: true, bandwidth: false, ai: false, rounds: 2 }, key => ({
@@ -684,9 +687,9 @@ test('quality-latest performs incremental field-level merge across basic/bandwid
   assert.equal(rec1.basic?.available, false)
   assert.equal(rec1.speed?.speedMbps, 16)
   assert.deepEqual(rec1.ai?.results, okAi)
-  assert.deepEqual(rec1.availability?.window, [true, false])
-  assert.equal(rec1.availability?.total, 2)
-  assert.equal(rec1.availability?.success, 1)
+  assert.deepEqual(rec1.availability?.window, [{ success: 2, total: 2 }, { success: 0, total: 2 }])
+  assert.equal(rec1.availability?.total, 4)
+  assert.equal(rec1.availability?.success, 2)
   assert.equal(rec1.availability?.rate, 0.5)
 
   // Order 2: node0002 gets ai-only first (availability MUST remain null), then basic-only (initializes availability and keeps ai)
@@ -721,7 +724,7 @@ test('quality-latest performs incremental field-level merge across basic/bandwid
   rec2 = service.getLatestQuality(profile.id, deviceId)[nodes[1].key]
   assert.equal(rec2.basic?.httpsMs, 60)
   assert.deepEqual(rec2.ai?.results, okAi)
-  assert.deepEqual(rec2.availability?.window, [true])
+  assert.deepEqual(rec2.availability?.window, [{ success: 2, total: 2 }])
 
   // Verify rolling 20-check cap on node0001 (currently [true, false] = 2 checks; run 23 more alternating checks)
   const expectedTail: boolean[] = [true, false]
@@ -746,9 +749,9 @@ test('quality-latest performs incremental field-level merge across basic/bandwid
   const expectedWindow = expectedTail.slice(-20)
   const expectedSuccess = expectedWindow.filter(Boolean).length
   assert.equal(latestNode1.availability?.window.length, 20)
-  assert.deepEqual(latestNode1.availability?.window, expectedWindow)
-  assert.equal(latestNode1.availability?.total, 20)
-  assert.equal(latestNode1.availability?.success, expectedSuccess)
+  assert.deepEqual(latestNode1.availability?.window, expectedWindow.map(ok => ({ success: ok ? 2 : 0, total: 2 })))
+  assert.equal(latestNode1.availability?.total, 40)
+  assert.equal(latestNode1.availability?.success, expectedSuccess * 2)
   assert.equal(latestNode1.availability?.rate, expectedSuccess / 20)
 
   // Info node in basic: true does not pollute availability
@@ -1080,15 +1083,16 @@ test('quality scheduler scope selection (kept vs all, notice exclusion), >1024 c
 
   // Update latest record so Node-2 is slow (300ms) and Node-1 is fast (50ms)
   const nowIso = new Date(clock).toISOString()
+  const availability = appendRound(null, { success: 2, total: 2 }, nowIso)
   service.setLatestQuality(smallSaved.id, {
     nodeKey: nodeKeys[0], deviceId,
     basic: { available: true, httpsMs: 50, tlsMs: 10, jitterMs: 1, lossRate: 0, exit: { ip: '192.0.2.1', region: 'JP' }, infoNode: false, error: null, updatedAt: nowIso },
-    speed: null, ai: null, availability: { window: [true], total: 1, success: 1, rate: 1, updatedAt: nowIso },
+    speed: null, ai: null, availability,
   })
   service.setLatestQuality(smallSaved.id, {
     nodeKey: nodeKeys[1], deviceId,
     basic: { available: true, httpsMs: 300, tlsMs: 10, jitterMs: 1, lossRate: 0, exit: { ip: '192.0.2.2', region: 'JP' }, infoNode: false, error: null, updatedAt: nowIso },
-    speed: null, ai: null, availability: { window: [true], total: 1, success: 1, rate: 1, updatedAt: nowIso },
+    speed: null, ai: null, availability,
   })
 
   // Schedule has autoRefreshGroups: false -> refreshQuality({ trigger: 'schedule' }) must NOT auto-publish
@@ -1114,12 +1118,12 @@ test('quality scheduler scope selection (kept vs all, notice exclusion), >1024 c
   service.setLatestQuality(smallSaved.id, {
     nodeKey: nodeKeys[0], deviceId,
     basic: { available: true, httpsMs: 400, tlsMs: 10, jitterMs: 1, lossRate: 0, exit: { ip: '192.0.2.1', region: 'JP' }, infoNode: false, error: null, updatedAt: nowIso },
-    speed: null, ai: null, availability: { window: [true], total: 1, success: 1, rate: 1, updatedAt: nowIso },
+    speed: null, ai: null, availability,
   })
   service.setLatestQuality(smallSaved.id, {
     nodeKey: nodeKeys[1], deviceId,
     basic: { available: true, httpsMs: 60, tlsMs: 10, jitterMs: 1, lossRate: 0, exit: { ip: '192.0.2.2', region: 'JP' }, infoNode: false, error: null, updatedAt: nowIso },
-    speed: null, ai: null, availability: { window: [true], total: 1, success: 1, rate: 1, updatedAt: nowIso },
+    speed: null, ai: null, availability,
   })
   await work.refreshQuality(smallSaved.id, { trigger: 'schedule' })
   assert.equal(work.activeVersion(work.profileFor(smallSaved.id))!.seq, seq0 + 2)
@@ -1184,10 +1188,10 @@ test('basic: false ai: true preserves row.exit in quality-latest matching qualit
 
   const latestSnap = latestQualitySnapshot(latestMap, deviceId)
   assert.equal(latestSnap.rows[nodes[0].key].exitRegion, reportSnap.rows[nodes[0].key].exitRegion)
-  assert.equal(latestSnap.rows[nodes[0].key].ipStack, 'ipv4')
+  assert.equal(latestSnap.rows[nodes[0].key].ipStack, null)
   assert.equal(latestSnap.rows[nodes[0].key].available, true)
   assert.equal(latestSnap.rows[nodes[1].key].exitRegion, 'JP')
-  assert.equal(latestSnap.rows[nodes[1].key].ipStack, 'ipv6')
+  assert.equal(latestSnap.rows[nodes[1].key].ipStack, null)
   assert.equal(latestSnap.rows[nodes[1].key].available, reportSnap.rows[nodes[1].key].available)
   assert.equal(latestSnap.rows[nodes[1].key].available, true)
 })
@@ -1452,13 +1456,13 @@ test('extractYoutubeRegion identifies CN redirects/markers without false positiv
 
   // Preflight must ignore Clash/Mihomo 198.18.0.0/15 Fake-IP entries returned by system DNS
   t.mock.method(dns, 'lookup', async () => [{ address: '198.18.0.42', family: 4 }])
-  const hosts = await entryHosts(
+  const entries = await resolveEntries(
     [{ key: 'src00001/node0001', name: 'FakeIP Test', sourceName: 'S', connection: { type: 'http', server: 'fakeip-entry.invalid', port: 443 } }],
     AbortSignal.timeout(2500),
   )
-  assert.equal(hosts['fakeip-entry.invalid'], undefined)
+  assert.deepEqual(entries.get('fakeip-entry.invalid')?.ipv4, { state: 'unresolved' })
 
-  // Server complete validation accepts site_blocked & cn_exit (counting as unavailable in availability window) and rejects forged available=true
+  // Content and region checks veto availability independently of successful formal requests.
   const dir = await mkdtemp(join(tmpdir(), 'submeld-quality-real-conn-'))
   const store = openStore(dir)
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }) })
@@ -1503,8 +1507,8 @@ test('extractYoutubeRegion identifies CN redirects/markers without false positiv
   const latest = service.latest(profile.id, deviceId)
   assert.equal(latest[nodes[0].key].basic?.available, false)
   assert.equal(latest[nodes[0].key].basic?.error, 'site_blocked')
-  assert.deepEqual(latest[nodes[0].key].availability?.window, [false])
+  assert.deepEqual(latest[nodes[0].key].availability?.window, [{ success: 2, total: 2 }])
   assert.equal(latest[nodes[1].key].basic?.available, false)
   assert.equal(latest[nodes[1].key].basic?.error, 'cn_exit')
-  assert.deepEqual(latest[nodes[1].key].availability?.window, [false])
+  assert.deepEqual(latest[nodes[1].key].availability?.window, [{ success: 2, total: 2 }])
 })

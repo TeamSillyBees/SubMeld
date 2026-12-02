@@ -141,7 +141,7 @@ test.describe('Tier 1 — F3: Modular Probe Execution (basic vs ai vs bandwidth)
         assert.equal(rec.basic.available, true)
         assert.equal(rec.ai, null)
         assert.equal(rec.speed, null)
-        assertAvailabilityStats(rec.availability, 1, 1)
+        assertAvailabilityStats(rec.availability, 3, 3, 1)
       }
     } finally {
       await harness?.close()
@@ -250,7 +250,7 @@ test.describe('Tier 1 — F3: Modular Probe Execution (basic vs ai vs bandwidth)
         assert.ok(rec?.basic?.available)
         assertThreeSurfaceAi(rec?.ai?.results)
         assert.equal(rec?.speed, null)
-        assertAvailabilityStats(rec?.availability, 1, 1)
+        assertAvailabilityStats(rec?.availability, 4, 4, 1)
       }
     } finally {
       await harness?.close()

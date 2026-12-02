@@ -8,6 +8,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
+import { parse } from 'yaml'
+import type { MihomoConfig } from '../shared/model.ts'
+import { appendRound, windowSummary } from '../shared/availability.ts'
 import { defaultFilter } from '../shared/catalog.ts'
 import { evaluate } from '../shared/config.ts'
 import { poolCondition, qualityPresets, qualityReason, resolvePool } from '../shared/group-filter.ts'
@@ -140,18 +143,19 @@ test('exit region inference requires at least two agreeing surface measurements 
 test('multi-check availability filters and availability sort handle Record<string, LatestNodeQuality> directly', () => {
   const deviceId = randomUUID()
   const now = new Date().toISOString()
-  const mkLatest = (key: string, available: boolean, window: boolean[] | null): LatestNodeQuality => ({
-    nodeKey: key,
-    deviceId,
-    basic: { available, httpsMs: available ? 40 : null, tlsMs: available ? 12 : null, jitterMs: 2, lossRate: available ? 0 : 1, exit: null, infoNode: false, error: available ? null : 'no_response', updatedAt: now },
-    speed: null,
-    ai: null,
-    availability: window ? { window, total: window.length, success: window.filter(Boolean).length, rate: window.length ? window.filter(Boolean).length / window.length : 0, updatedAt: now } : null,
-  })
+  const mkLatest = (key: string, available: boolean, counts: number[] | null): LatestNodeQuality => {
+    const window = counts?.map(success => ({ success, total: 2 }))
+    return {
+      nodeKey: key, deviceId,
+      basic: { available, httpsMs: available ? 40 : null, tlsMs: available ? 12 : null, jitterMs: 2, lossRate: available ? 0 : 1, exit: null, infoNode: false, error: available ? null : 'no_response', updatedAt: now },
+      speed: null, ai: null,
+      availability: window ? { ...windowSummary(window), window, updatedAt: now } : null,
+    }
+  }
   const latestMap: Record<string, LatestNodeQuality> = {
-    's1/n_high_down': mkLatest('s1/n_high_down', false, [true, true, true, true, false, true, true, true, true, true]), // 0.9
-    's1/n_mid_up': mkLatest('s1/n_mid_up', true, [true, true, true, true, false]), // 0.8
-    's1/n_low_up': mkLatest('s1/n_low_up', true, [true, false, false, false]), // 0.25
+    's1/n_high_down': mkLatest('s1/n_high_down', false, [2, 2, 2, 2, 1]), // 0.9
+    's1/n_mid_up': mkLatest('s1/n_mid_up', true, [2, 2, 2, 2, 0]), // 0.8
+    's1/n_low_up': mkLatest('s1/n_low_up', true, [1, 0]), // 0.25
     's1/n_untested': { nodeKey: 's1/n_untested', deviceId, basic: null, speed: null, ai: null, availability: null },
   }
   const nodes = Object.keys(latestMap).map(key => ({ key, name: key, region: 'JP', sourceId: 's1', kept: true }))
@@ -210,6 +214,11 @@ test('per-group qualityDeviceId isolation, refreshQuality auto-versioning, clone
   }])) as AiResults
 
   function seedLatest(deviceId: string, delays: number[], withAi: boolean[]) {
+    const v4 = deviceId === deviceA ? 2 : 1, v6 = deviceId === deviceA ? 1 : 2
+    const availability = appendRound(null, { success: 3, total: 4, entries: {
+      ipv4: { state: 'tested', ip: '192.0.2.1', success: v4, total: 2, failures: v4 < 2 ? ['timeout'] : [] },
+      ipv6: { state: 'tested', ip: '2001:db8::1', success: v6, total: 2, failures: v6 < 2 ? ['timeout'] : [] },
+    } }, now)
     for (const [i, delay] of delays.entries()) {
       const rec: LatestNodeQuality = {
         nodeKey: keys[i],
@@ -217,7 +226,7 @@ test('per-group qualityDeviceId isolation, refreshQuality auto-versioning, clone
         basic: { available: true, httpsMs: delay, tlsMs: 20, jitterMs: 1, lossRate: 0, exit: null, infoNode: false, error: null, updatedAt: now },
         speed: null,
         ai: withAi[i] ? { results: okAi, updatedAt: now } : null,
-        availability: { window: [true, true, true, true], total: 4, success: 4, rate: 1, updatedAt: now },
+        availability,
       }
       store.set(space.latest, `${deviceId}/${keys[i]}`, rec)
     }
@@ -249,6 +258,7 @@ test('per-group qualityDeviceId isolation, refreshQuality auto-versioning, clone
   assert.equal(v1.seq, 1)
   assert.deepEqual(v1.view.groups.find(g => g.id === groupA.id)!.members.map(m => m.name), ['A'])
   assert.deepEqual(v1.view.groups.find(g => g.id === groupB.id)!.members.map(m => m.name), ['B'])
+  assert.deepEqual((parse(v1.yaml) as MihomoConfig).proxies.map(p => p['ip-version']), ['ipv4-prefer', 'ipv6-prefer'])
   assert.equal(Object.hasOwn(published.current!, 'qualityReportId'), false)
   assert.equal(Object.hasOwn(published.current!, 'qualityDeviceId'), false)
   assert.ok(!('qualitySnapshot' in work.history(state.id, 0)[0]))

@@ -9,6 +9,8 @@ import {
   type QualityJob, type QualityNode, type QualityReport, type QualityScheduleConfig, type ScheduleRunResult, type ScheduleSkipReason,
 } from '../shared/quality.ts'
 import { aiSkipReason, compatibleProbe, isSubscriptionNotice, minimumProbeVersion, probePollMs, probeQueueLimit, secureProbeOrigin } from '../shared/quality-options.ts'
+import { appendRound, availabilitySummary, entryFamilies, requestRound, sampleSucceeded, testedEntry, unresolvedEntries, windowSummary, type AvailabilitySummary } from '../shared/availability.ts'
+import type { QualityRow } from '../shared/quality.ts'
 import type { LatestQualityMap } from '../shared/quality-snapshot.ts'
 import { id, read, UserError } from './schema.ts'
 
@@ -37,6 +39,28 @@ export interface StoredQualityJob extends QualityJob {
   resident?: boolean; ticketHash: string | null; workerHash: string | null; labels: Pick<QualityNode, 'key' | 'name' | 'sourceName'>[]
 }
 function summary({ resident, ticketHash, workerHash, labels, ...job }: StoredQualityJob): QualityJob { return job }
+
+export function latestBasicReading(row: QualityRow, name: string, updatedAt: string): NonNullable<LatestNodeQuality['basic']> {
+  return {
+    available: row.available, httpsMs: row.httpsMedianMs, tlsMs: row.tlsMedianMs, jitterMs: row.jitterMs,
+    lossRate: row.lossRate, exit: row.exit, error: row.error,
+    infoNode: row.error === 'info_node' || isSubscriptionNotice(name), updatedAt,
+  }
+}
+
+function validBasicSamples(row: QualityRow, rounds: number) {
+  if (row.error === 'invalid_node' || row.error === 'info_node') return !row.entries && !row.samples.length
+  if (!row.entries || unresolvedEntries(row.entries)) return row.error !== 'no_entry' && row.samples.length === rounds && row.samples.every(s => !s.entryFamily)
+  if (row.samples.some(s => !s.entryFamily) || (row.error === 'no_entry') !== (row.samples.length === 0)) return false
+  return entryFamilies.every(f => {
+    const entry = row.entries![f]
+    const samples = row.samples.filter(s => s.entryFamily === f)
+    if (entry.state !== 'tested') return samples.length === 0
+    const observed = testedEntry(entry.ip, samples)
+    return entry.total === rounds && samples.length === rounds && entry.success === observed.success
+      && observed.failures.every((failure, i) => entry.failures[i] === failure)
+  })
+}
 
 export function createQualityService(
   store: Store,
@@ -549,20 +573,20 @@ export function createQualityService(
         }
         for (const row of rows.values()) {
           if (job.config.basic) {
-            const successes = row.samples.filter(sample => sample.httpsMs !== null).length
+            const successes = row.samples.filter(sampleSucceeded).length
             const skipReason = aiSkipReason(row)
             const blockedAfterSample = row.error === 'site_blocked' || row.error === 'cn_exit'
             const expectedAvailable = successes > 0 && !blockedAfterSample && row.exit?.region !== 'CN'
             if ((blockedAfterSample && successes === 0)
               || (row.available && row.error !== null)
               || row.available !== expectedAvailable
-              || row.samples.length !== (row.error === 'invalid_node' || row.error === 'info_node' ? 0 : job.config.rounds)
+              || !validBasicSamples(row, job.config.rounds)
               || Boolean(row.speed) !== (job.config.bandwidth && row.available)
               || (row.aiSkipped && (!job.config.ai || !row.available || row.aiSkipped !== skipReason))
               || Boolean(row.ai) !== (job.config.ai && row.available && !row.aiSkipped)
               || (row.speed && (row.speed.bytes > job.config.mebibytes * 1024 ** 2 || row.speed.elapsedMs > job.config.seconds * 1000 || row.speed.perSecondBps.length > job.config.seconds))) throw new UserError('结果超出本次检测配置。', 422)
           } else {
-            if (row.samples.length !== 0
+            if (row.entries || row.samples.length !== 0
               || row.tlsMedianMs !== null || row.httpsMedianMs !== null || row.jitterMs !== null || row.lossRate !== null
               || row.speed !== null
               || (row.error !== null && row.error !== 'invalid_node' && row.error !== 'info_node')) {
@@ -587,12 +611,9 @@ export function createQualityService(
         store.transaction(() => {
           job.available = report.results.filter(row => row.available).length
           finish(profileId, job, 'completed')
-          const completedResults = job.labels.map(label => ({ ...rows.get(label.key)!, ...label }))
-          store.set(spaces.reports, job.id, {
-            ...report, config: job.config, createdAt: job.createdAt, targetDeviceId: job.targetDeviceId ?? null, targetDeviceName: job.targetDeviceName ?? null,
-            ...(job.trigger ? { trigger: job.trigger } : {}),
-            ...(job.scheduleKind ? { scheduleKind: job.scheduleKind } : {}),
-            results: completedResults,
+          const completedResults = job.labels.map(label => {
+            const row = rows.get(label.key)!
+            return { ...row, ...label, availability: null as AvailabilitySummary | null }
           })
           if (job.targetDeviceId) {
             const deviceId = job.targetDeviceId
@@ -601,35 +622,19 @@ export function createQualityService(
               const prev = store.get(spaces.latest, latestKey(deviceId, row.key))
               let next: LatestNodeQuality
               if (job.config.basic) {
-                const infoNode = row.error === 'info_node' || isSubscriptionNotice(row.name)
                 const speedFailed = row.speed ? (row.speed.stop === 'error' || !row.speed.bytes) : false
-                const window = row.error !== 'info_node' && row.error !== 'invalid_node'
-                  ? [...(prev?.availability?.window ?? []), row.available].slice(-20)
-                  : null
-                const success = window ? window.filter(Boolean).length : 0
+                const round = requestRound(row)
                 next = {
                   nodeKey: row.key,
                   deviceId,
-                  basic: {
-                    available: row.available,
-                    httpsMs: row.httpsMedianMs,
-                    tlsMs: row.tlsMedianMs,
-                    jitterMs: row.jitterMs,
-                    lossRate: row.lossRate,
-                    exit: row.exit ? { ip: row.exit.ip, region: row.exit.region } : null,
-                    infoNode,
-                    error: row.error,
-                    updatedAt,
-                  },
+                  basic: latestBasicReading(row, row.name, updatedAt),
                   speed: job.config.bandwidth
                     ? (row.speed ? { speedMbps: !speedFailed ? row.speed.averageBps * 8 / 1_000_000 : null, speedFailed, updatedAt } : null)
                     : (prev?.speed ?? null),
                   ai: job.config.ai
                     ? (row.ai || row.aiSkipped ? { results: row.ai, ...(row.aiSkipped ? { aiSkipped: row.aiSkipped } : {}), updatedAt } : null)
                     : (prev?.ai ?? null),
-                  availability: window
-                    ? { window, total: window.length, success, rate: window.length > 0 ? success / window.length : 0, updatedAt }
-                    : (prev?.availability ?? null),
+                  availability: round ? appendRound(prev?.availability, round, updatedAt) : prev?.availability ?? null,
                 }
               } else {
                 next = {
@@ -646,8 +651,20 @@ export function createQualityService(
                 }
               }
               setLatestQuality(profileId, next)
+              row.availability = availabilitySummary(next.availability)
+            }
+          } else {
+            for (const row of completedResults) {
+              const round = requestRound(row)
+              if (round) row.availability = windowSummary([round])
             }
           }
+          store.set(spaces.reports, job.id, {
+            ...report, config: job.config, createdAt: job.createdAt, targetDeviceId: job.targetDeviceId ?? null, targetDeviceName: job.targetDeviceName ?? null,
+            ...(job.trigger ? { trigger: job.trigger } : {}),
+            ...(job.scheduleKind ? { scheduleKind: job.scheduleKind } : {}),
+            results: completedResults,
+          })
         })
       } else if (action === 'cancel') store.transaction(() => finish(profileId, job, 'cancelled'))
       else if (action === 'fail') store.transaction(() => finish(profileId, job, 'failed', 'probe_error'))

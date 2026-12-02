@@ -1,4 +1,5 @@
-import type { AiReading, AiResults, AvailabilityStats, LatestNodeQuality, QualityReport, QualityRow } from './quality.ts'
+import type { AiReading, AiResults, LatestNodeQuality, QualityReport, QualityRow } from './quality.ts'
+import { reportAvailability, type AvailabilitySummary } from './availability.ts'
 import { aiSkipReason, isSubscriptionNotice, surfaces, type Surface } from './quality-options.ts'
 export type { AvailabilityStats, LatestNodeQuality } from './quality.ts'
 export type LatestQualityMap = Record<string, Record<string, LatestNodeQuality>>
@@ -29,14 +30,14 @@ export interface NodeQuality {
   jitterMs?: number | null
   exitRegion?: string | null
   exitRegionInferred?: true
-  ipStack?: 'ipv4' | 'ipv6' | null
+  ipStack?: 'ipv4' | 'ipv6' | 'dual' | null
   infoNode?: boolean
   platforms?: PlatformResults | null
   surfaceIssues?: Partial<Record<Surface, AiReading['state']>>
   aiResults?: AiResults | null
   aiSkipped?: 'missing_exit' | 'weak_connection'
   availabilityRate?: number | null
-  availability?: AvailabilityStats | null
+  availability?: AvailabilitySummary | null
 }
 export interface QualitySnapshot {
   reportId?: string; rows: Record<string, NodeQuality>
@@ -80,6 +81,10 @@ export function inferredExitRegion(row: QualityRow): string | null {
   const regions = Object.values(row.ai).flatMap(r => r && r.providerRegion && r.evidence !== 'exit_region_fallback' ? [r.providerRegion] : [])
   return regions.length >= 2 && regions.every(region => region === regions[0]) ? regions[0] : null
 }
+function entryStack(stats?: AvailabilitySummary | null) {
+  const v4 = stats?.families.ipv4.total, v6 = stats?.families.ipv6.total
+  return v4 && v6 ? 'dual' : v4 ? 'ipv4' : v6 ? 'ipv6' : null
+}
 export function qualitySnapshot(report: QualityReport): QualitySnapshot {
   const rows: QualitySnapshot['rows'] = {}
   for (const r of report.results) {
@@ -87,14 +92,15 @@ export function qualitySnapshot(report: QualityReport): QualitySnapshot {
     // Older probes could copy another node's observations onto a weak link.
     const skipReason = r.aiSkipped ?? (r.ai ? aiSkipReason(r) : null)
     const ai = skipReason ? null : r.ai
-    const reachableViaAi = !report.config.basic && Boolean(ai && (r.exit !== null || Object.values(ai).some(v => v && v.state !== 'network_error')))
+    const reachableViaAi = report.config.basic === false && Boolean(ai && (r.exit !== null || Object.values(ai).some(v => v && v.state !== 'network_error')))
     const available = r.available || reachableViaAi
     const failed = ai ? surfaces.filter(s => !reached(ai[s])) : []
     const inferred = inferredExitRegion({ ...r, available })
+    const availability = reportAvailability(r)
     rows[r.key] = {
       available, httpsMs: r.httpsMedianMs, tlsMs: r.tlsMedianMs, lossRate: r.lossRate, jitterMs: r.jitterMs,
       exitRegion: r.exit?.region ?? inferred, ...(inferred && { exitRegionInferred: true }),
-      ipStack: r.exit ? (r.exit.ip.includes(':') ? 'ipv6' : 'ipv4') : null,
+      ipStack: entryStack(availability), availability, availabilityRate: availability?.total ? availability.rate : null,
       infoNode: r.error === 'info_node' || isSubscriptionNotice(r.name),
       speedMbps: r.speed && !speedFailed ? r.speed.averageBps * 8 / 1_000_000 : null, speedFailed,
       reachable: ai ? surfaces.filter(s => reached(ai[s])) : null,
@@ -105,7 +111,7 @@ export function qualitySnapshot(report: QualityReport): QualitySnapshot {
     }
   }
   return { reportId: report.jobId, targetDeviceId: report.targetDeviceId ?? null, targetDeviceName: report.targetDeviceName ?? null,
-    config: { bandwidth: report.config.basic && report.config.bandwidth, ai: report.config.ai }, rows }
+    config: { bandwidth: report.config.basic !== false && report.config.bandwidth, ai: report.config.ai }, rows }
 }
 export function nodeQualityFromLatest(record: LatestNodeQuality): NodeQuality {
   const ai = record.ai && !record.ai.aiSkipped ? record.ai.results : null
@@ -121,7 +127,6 @@ export function nodeQualityFromLatest(record: LatestNodeQuality): NodeQuality {
     : []
   const inferred = regions.length >= 2 && regions.every(region => region === regions[0]) ? regions[0] : null
   const failed = ai ? surfaces.filter(s => !reached(ai[s])) : []
-  const exitIp = exit?.ip ?? null
   return {
     available,
     httpsMs: record.basic?.httpsMs ?? null,
@@ -130,7 +135,7 @@ export function nodeQualityFromLatest(record: LatestNodeQuality): NodeQuality {
     jitterMs: record.basic?.jitterMs ?? null,
     exitRegion: exit?.region ?? inferred,
     ...(inferred && { exitRegionInferred: true }),
-    ipStack: exitIp ? (exitIp.includes(':') ? 'ipv6' : 'ipv4') : null,
+    ipStack: entryStack(record.availability),
     infoNode: record.basic?.infoNode ?? false,
     speedMbps: record.speed && !record.speed.speedFailed ? record.speed.speedMbps : null,
     speedFailed: record.speed?.speedFailed ?? false,

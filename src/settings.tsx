@@ -92,7 +92,7 @@ export function SettingsPage() {
           </FieldGroup></Disclosure>
           <FieldGroup className="toggle-list" aria-label="网络开关">
             <Toggle label="允许局域网访问（allow-lan）" detail="开放代理端口供同一网络的设备使用。" checked={form.allowLan} onChange={value => set('allowLan', value)} />
-            <Toggle label="IPv6" checked={form.ipv6 ?? true} detail={form.ipv6 === undefined ? '使用客户端默认值。' : undefined} onChange={value => set('ipv6', value)} />
+            <Toggle label="IPv6" checked={form.ipv6 ?? true} detail="同时设置 Mihomo 和 DNS 的 IPv6 开关。" onChange={value => set('ipv6', value)} />
             <Toggle label="统一延迟测量（unified-delay）" checked={form.unifiedDelay} onChange={value => set('unifiedDelay', value)} />
             <Toggle label="TCP 并发连接（tcp-concurrent）" checked={form.concurrent} onChange={value => set('concurrent', value)} />
           </FieldGroup>

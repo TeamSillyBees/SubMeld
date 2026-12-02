@@ -133,11 +133,11 @@ test.describe('Tier 1 — F5: Multi-Check Availability Statistics', () => {
       assert.equal(latestRes.status, 200)
       const latestMap = unwrapLatestForDevice(latestRes.data, ctx.deviceId)
 
-      assertAvailabilityStats(latestMap[keyA].availability, 3, 4)
-      assert.deepEqual(latestMap[keyA].availability?.window, [true, false, true, true])
+      assertAvailabilityStats(latestMap[keyA].availability, 6, 8, 4)
+      assert.deepEqual(latestMap[keyA].availability?.window, [{ success: 2, total: 2 }, { success: 0, total: 2 }, { success: 2, total: 2 }, { success: 2, total: 2 }])
       assert.equal(latestMap[keyA].availability?.rate, 0.75)
 
-      assertAvailabilityStats(latestMap[keyB].availability, 1, 4)
+      assertAvailabilityStats(latestMap[keyB].availability, 2, 8, 4)
       assert.equal(latestMap[keyB].availability?.rate, 0.25)
 
       const dbDoc = harness.readDbDoc<LatestNodeQuality>(
@@ -145,7 +145,7 @@ test.describe('Tier 1 — F5: Multi-Check Availability Statistics', () => {
         `${ctx.deviceId}/${keyA}`,
       )
       assert.ok(dbDoc)
-      assertAvailabilityStats(dbDoc.availability, 3, 4)
+      assertAvailabilityStats(dbDoc.availability, 6, 8, 4)
     } finally {
       await harness?.close()
       await subServer?.close()
@@ -183,8 +183,8 @@ test.describe('Tier 1 — F5: Multi-Check Availability Statistics', () => {
       const latestRes = await harness.apiGet(`/api/quality/latest?deviceId=${encodeURIComponent(ctx.deviceId)}`)
       const latestMap = unwrapLatestForDevice(latestRes.data, ctx.deviceId)
 
-      assertAvailabilityStats(latestMap[keyA].availability, 2, 3)
-      assert.deepEqual(latestMap[keyA].availability?.window, [true, true, false])
+      assertAvailabilityStats(latestMap[keyA].availability, 4, 6, 3)
+      assert.deepEqual(latestMap[keyA].availability?.window, [{ success: 2, total: 2 }, { success: 2, total: 2 }, { success: 0, total: 2 }])
       assert.ok(latestMap[keyA].ai?.results)
 
       assert.equal(latestMap[keyB].basic, null)

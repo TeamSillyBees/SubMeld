@@ -117,7 +117,9 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
       const slow = i === job.nodes.length - 1
       const httpsMs = slow ? 4500 : 60 + i
       return { key, available: true, error: null,
-        samples: Array.from({ length: job.config.rounds }, () => ({ tlsMs: 25, httpsMs })),
+        samples: Array.from({ length: job.config.rounds }, () => ({ tlsMs: 25, httpsMs, ...(i === 1 && { entryFamily: 'ipv6' as const }) })),
+        ...(i === 1 && { entries: { ipv4: { state: 'no_address' as const }, ipv6: { state: 'tested' as const, ip: '2001:db8::2',
+          success: job.config.rounds, total: job.config.rounds, failures: [] } } }),
         tlsMedianMs: 25, httpsMedianMs: httpsMs, jitterMs: 0, lossRate: 0,
         exit: i === 0 ? null : { ip: slow ? '192.0.2.11' : '192.0.2.10', region: 'JP' },
         ai: slow ? null : (i === 1 ? unlockedAi : mixedAi),
@@ -165,7 +167,7 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await dialog.getByPlaceholder('搜索节点、出口 IP 或地区').fill('东京 001')
     await dialog.getByRole('button', { name: '查看检测详情 东京 001' }).click()
     await expect(dialog.getByText('测试订阅 · 未采集到出口')).toBeVisible()
-    await expect(dialog.getByText('100%（1/1 次）')).toBeVisible()
+    await expect(dialog.locator('.availability-reading')).toContainText('100%（3/3 次请求，近 1 轮）')
     await expect(dialog.getByRole('heading', { name: 'AI 平台' })).toBeVisible()
     await expect(dialog.locator('.quality-ai')).toContainText('ChatGPT Web')
     await expect(dialog.locator('.quality-ai')).toContainText('ChatGPT APP')
@@ -189,7 +191,7 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     expect(JSON.parse(raw).results).toHaveLength(205)
     expect(raw).not.toContain('private-proxy-fixture')
 
-    // Job 2: basic-only run where 东京 001 fails (50% availability 1/2), 东京 002..205 succeed (100% 2/2)
+    // Job 2: all three requests fail for 东京 001 and succeed for 东京 002..205.
     await dialog.getByRole('button', { name: '新建检测' }).click()
     await dialog.getByLabel('检测范围').selectOption('filtered')
     await dialog.getByRole('switch', { name: 'AI 平台检测' }).click()
@@ -224,10 +226,10 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(dialog.getByLabel('结果排序')).toHaveCount(0)
     await expect(dialog.getByLabel('对比 AI 平台')).toHaveCount(0)
     await expect(dialog.locator('tbody tr', { hasText: '东京 002' })).toContainText('100%')
-    await expect(dialog.locator('tbody tr', { hasText: '东京 002' })).toContainText('2/2')
+    await expect(dialog.locator('tbody tr', { hasText: '东京 002' })).toContainText('6/6 次请求，近 2 轮')
     await dialog.getByPlaceholder('搜索节点、出口 IP 或地区').fill('东京 001')
     await expect(dialog.locator('tbody tr', { hasText: '东京 001' })).toContainText('50%')
-    await expect(dialog.locator('tbody tr', { hasText: '东京 001' })).toContainText('1/2')
+    await expect(dialog.locator('tbody tr', { hasText: '东京 001' })).toContainText('3/6 次请求，近 2 轮')
     await dialog.getByPlaceholder('搜索节点、出口 IP 或地区').fill('')
     await capture('latency-only-desktop')
 
@@ -246,7 +248,7 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(page.getByRole('columnheader', { name: 'AI 解锁' })).toBeVisible()
     const node001Row = page.locator('.nodes-table tbody tr', { hasText: '东京 001' })
     await expect(node001Row).toContainText('50%')
-    await expect(node001Row).toContainText('1/2')
+    await expect(node001Row).toContainText('3/6 次请求，近 2 轮')
     await expect(node001Row).toContainText('连接失败')
     await expect(node001Row.locator('[data-col="ai"] [data-surface]').nth(1)).toContainText('JP')
     await expect(node001Row.locator('[data-col="ai"] [data-surface]').nth(2)).toContainText('受限')
@@ -259,6 +261,13 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(page.getByRole('button', { name: '丢包率，当前降序' })).toHaveAttribute('aria-pressed', 'true')
     await audit('NodesPage with quality columns')
 
+    await page.getByLabel('节点质量筛选').selectOption('ipv6')
+    await expect(page.getByLabel('入口最低可用率（%）')).toHaveValue('90')
+    const v6Row = page.locator('.nodes-table tbody tr', { hasText: '东京 002' })
+    await expect(v6Row).toContainText('IPv6 入口 · 100%')
+    await expect(v6Row).toContainText('IPv4 入口 · 不支持')
+    await page.getByLabel('节点质量筛选').selectOption('ipv4')
+    await expect(v6Row).toHaveCount(0)
     await page.getByLabel('节点质量筛选').selectOption('highAvailability')
     await expect(page.getByRole('checkbox', { name: '选择节点 东京 002' })).toBeVisible()
     await expect(page.getByRole('checkbox', { name: '选择节点 东京 001' })).toHaveCount(0)
@@ -375,11 +384,11 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(page.locator('.quality-results')).not.toContainText(/grok|claude/i)
     await audit('QualityPage reports tab')
 
-    // Verify AI-only run updated AI to JP/JP/JP while preserving 50% (1/2) availability on 东京 001
+    // The AI-only run keeps the request window on 东京 001.
     await page.goto(base + '/#/nodes')
     const refreshed001 = page.locator('.nodes-table tbody tr', { hasText: '东京 001' })
     await expect(refreshed001).toContainText('50%')
-    await expect(refreshed001).toContainText('1/2')
+    await expect(refreshed001).toContainText('3/6 次请求，近 2 轮')
     await expect(refreshed001.locator('[data-col="ai"] [data-surface]').nth(0)).toContainText('JP')
     await expect(refreshed001.locator('[data-col="ai"] [data-surface]').nth(2)).toContainText('JP')
     await expect(refreshed001.locator('[data-col="ai"] [data-surface]').nth(3)).toContainText('JP')

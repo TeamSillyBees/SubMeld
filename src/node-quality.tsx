@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp } from 'lucide-react'
 import { surfaceNames, surfaces } from '../shared/quality-options.ts'
-import type { AiReading, AiResults, AvailabilityStats } from '../shared/quality.ts'
+import type { AiReading, AiResults } from '../shared/quality.ts'
+import { entryFamilies, type AvailabilitySummary, type EntryFamily } from '../shared/availability.ts'
 import { getAiDisplayStatus, higherFirst, platformSurfaces, qualitySorts, qualityValue, reachablePlatformCount, verdictFor, verdictLabels, type NodeQuality, type Platform, type QualitySort } from '../shared/quality-snapshot.ts'
 import { Badge, Button } from './ui.tsx'
 
@@ -13,23 +14,29 @@ export const stateLabels: Record<AiReading['state'], string> = {
   challenge: 'Cloudflare 挑战', degraded_challenge: '需浏览器验证', ip_blocked: 'IP 被封禁', rate_limited: '请求受限', unknown: '待确认', network_error: '连接失败',
 }
 
+export const entryStateLabels = {
+  tested: '已测', no_network: '不支持（探针缺少该族网络）', no_address: '不支持（无该族入口）',
+  forced_other: '不支持（节点强制使用另一族）', unresolved: '无样本（解析未完成）', unknown: '未知（无样本）',
+}
+export function familyReading(stats: AvailabilitySummary | null | undefined, family: EntryFamily) {
+  const e = stats?.families[family]
+  const label = entryStateLabels[e?.state ?? 'unknown']
+  if (!e?.total) return label
+  const counts = `${Number((100 * e.success / e.total).toFixed(1))}%（${e.success}/${e.total} 次请求）`
+  const verification = e.verificationError === 'site_blocked' ? ' · 内容校验失败' : e.verificationError === 'cn_exit' ? ' · 境内出口' : ''
+  return (e.state === 'tested' ? counts : label + ' · ' + counts) + verification
+}
 export function AvailabilityReading({ availability, fallbackRate, infoNode }: {
-  availability?: AvailabilityStats | null
+  availability?: AvailabilitySummary | null
   fallbackRate?: number | null
   infoNode?: boolean
 }) {
   if (infoNode) return <span className="muted">套餐提示</span>
-  if (!availability || availability.total === 0) {
-    if (fallbackRate != null) {
-      const pct = Number((fallbackRate * 100).toFixed(1))
-      return <span className="availability-reading numeric" aria-label={`可用率 ${pct}%`}><strong>{pct}%</strong></span>
-    }
-    return <span className="muted" aria-label="暂无可用率">—</span>
-  }
-  const pct = Number((availability.rate * 100).toFixed(1))
-  return <span className="availability-reading numeric" aria-label={`可用率 ${pct}%，${availability.success} / ${availability.total} 次`}>
-    <strong>{pct}%</strong>{' '}
-    <small className="muted">{availability.success}/{availability.total}</small>
+  const rate = availability?.total ? availability.rate : fallbackRate
+  return <span className="availability-reading numeric">
+    <span><strong>{rate != null ? Number((rate * 100).toFixed(1)) + '%' : '无样本'}</strong>
+      {availability && <small>（{availability.success}/{availability.total} 次请求，近 {availability.rounds} 轮）</small>}</span>
+    {entryFamilies.map(family => <small key={family} className="muted">{family === 'ipv4' ? 'IPv4' : 'IPv6'} 入口 · {familyReading(availability, family)}</small>)}
   </span>
 }
 

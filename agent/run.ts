@@ -1,6 +1,7 @@
 import type { AgentReport, Assignment, Progress, QualityRow } from '../shared/quality.ts'
 import { aiSkipReason, isSubscriptionNotice } from '../shared/quality-options.ts'
-import { withCore } from './core.ts'
+import { entryFamilies, testedEntry, unresolvedEntries } from '../shared/availability.ts'
+import { withCore, type RoutedNode } from './core.ts'
 import { inspectPlatforms } from './ai.ts'
 import { applyYoutubeRegion, measureBasicNode, measureExit, measureSpeed, measureYoutubeRegion, summarize, targets } from './measure.ts'
 
@@ -11,6 +12,42 @@ async function pool<T>(items: T[], concurrency: number, signal: AbortSignal, wor
   })
   const outcomes = await Promise.allSettled(workers)
   for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason
+}
+
+async function measureEntries(route: RoutedNode, config: Assignment['config'], signal: AbortSignal, endpoints: typeof targets) {
+  const samples: QualityRow['samples'] = []
+  const entries = {} as NonNullable<QualityRow['entries']>
+  let best: Awaited<ReturnType<typeof measureBasicNode>> | undefined
+  let bestSuccess = -1
+  for (const family of entryFamilies) {
+    const target = route.entries[family]
+    if (!('ip' in target)) {
+      entries[family] = target
+      continue
+    }
+    const outlet = route.familyOutlets[family]!
+    const result = await measureBasicNode(route.node.key, outlet, config, signal, endpoints)
+    const entry = testedEntry(target.ip, result.row.samples)
+    const error = result.row.error
+    entries[family] = error === 'site_blocked' || error === 'cn_exit' ? { ...entry, verificationError: error } : entry
+    samples.push(...result.row.samples.map(s => ({ ...s, entryFamily: family })))
+    if (!best || Number(result.row.available) > Number(best.row.available)
+      || result.row.available === best.row.available && entry.success > bestSuccess) {
+      best = result
+      bestSuccess = entry.success
+      route.outlet = outlet
+    }
+  }
+  // An inconclusive preflight can still be dialed by the core. Keep these requests unattributed.
+  if (!best && unresolvedEntries(entries)) {
+    const result = await measureBasicNode(route.node.key, route.outlet, config, signal, endpoints)
+    result.row.entries = entries
+    return result
+  }
+  const metrics = summarize(samples)
+  const row: QualityRow = { key: route.node.key, ...metrics, available: best?.row.available ?? false,
+    error: best ? best.row.error : 'no_entry', samples, entries, exit: best?.row.exit ?? null, speed: null, ai: null }
+  return { row, googleSeenIp: best?.googleSeenIp ?? null }
 }
 export async function run(job: Assignment, binary: string, signal: AbortSignal, progress: (value: Progress) => void,
   endpoints = targets, inspect = inspectPlatforms): Promise<AgentReport> {
@@ -28,10 +65,10 @@ export async function run(job: Assignment, binary: string, signal: AbortSignal, 
     if (config.basic) {
       const googleIps = new Map<string, string | null>()
       progress({ stage: 'latency', done, total: job.nodes.length })
-      await pool(routes, config.concurrency, active, async ({ node, outlet }) => {
-        const { row, googleSeenIp } = await measureBasicNode(node.key, outlet, config, active, endpoints)
-        rows.set(node.key, row)
-        googleIps.set(node.key, googleSeenIp)
+      await pool(routes, config.concurrency, active, async route => {
+        const { row, googleSeenIp } = await measureEntries(route, config, active, endpoints)
+        rows.set(row.key, row)
+        googleIps.set(row.key, googleSeenIp)
         progress({ stage: 'latency', done: ++done, total: job.nodes.length })
       })
       alive = routes.filter(({ node }) => rows.get(node.key)!.available)
@@ -50,8 +87,12 @@ export async function run(job: Assignment, binary: string, signal: AbortSignal, 
             return (ra.lossRate ?? 1) - (rb.lossRate ?? 1) || (ra.httpsMedianMs ?? Infinity) - (rb.httpsMedianMs ?? Infinity)
           })[0]
           const ytRegion = await measureYoutubeRegion(probe.outlet, active, endpoints.youtubeRegion!)
-          for (const { node } of group) {
-            applyYoutubeRegion(rows.get(node.key)!, ytRegion, googleIps.get(node.key) ?? null)
+          for (const { node, outlet, familyOutlets } of group) {
+            const row = rows.get(node.key)!
+            applyYoutubeRegion(row, ytRegion, googleIps.get(node.key) ?? null)
+            const family = entryFamilies.find(f => familyOutlets[f] === outlet)
+            const entry = family && row.entries?.[family]
+            if (row.error === 'cn_exit' && entry?.state === 'tested') entry.verificationError = 'cn_exit'
           }
         })
         alive = routes.filter(({ node }) => rows.get(node.key)!.available)
@@ -103,5 +144,5 @@ export async function run(job: Assignment, binary: string, signal: AbortSignal, 
     active.throwIfAborted()
     progress({ stage: 'uploading', done: job.nodes.length, total: job.nodes.length })
     return { schemaVersion: 1, jobId: job.jobId, startedAt, finishedAt: new Date().toISOString(), results: job.nodes.map(node => rows.get(node.key)!) }
-  })
+  }, config.basic)
 }

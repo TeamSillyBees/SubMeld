@@ -613,7 +613,8 @@ export function assertYamlGroupExactOrder(
 }
 
 export interface AvailabilityStats {
-  window: boolean[]
+  window: { success: number; total: number }[]
+  rounds: number
   total: number
   success: number
   rate: number
@@ -673,12 +674,15 @@ export function assertAvailabilityStats(
   stats: AvailabilityStats | null | undefined,
   expectedSuccess: number,
   expectedTotal: number,
+  expectedRounds: number,
 ): void {
   assert.ok(stats, 'Expected AvailabilityStats object to be present')
   assert.ok(Array.isArray(stats.window), 'Expected availability.window array')
   assert.ok(stats.window.length <= 20, `Expected rolling window <= 20, got ${stats.window.length}`)
   assert.equal(stats.total, expectedTotal)
   assert.equal(stats.success, expectedSuccess)
+  assert.equal(stats.rounds, expectedRounds)
+  assert.equal(stats.window.length, expectedRounds)
   const expectedRate = expectedTotal > 0 ? expectedSuccess / expectedTotal : 0
   assert.ok(
     Math.abs(stats.rate - expectedRate) < 1e-6,

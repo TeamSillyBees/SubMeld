@@ -148,15 +148,15 @@ test.describe('T4-S03 Incremental Probe Lifecycle', () => {
       const afterBasicLatest = unwrapLatestForDevice(afterBasicLatestRes.data, device.id)
       const jpRecord = Object.values(afterBasicLatest).find(r => r.basic?.exit?.region === 'JP')
       const usRecord = Object.values(afterBasicLatest).find(
-        r => r.availability?.success === 3 && r.availability?.total === 4,
+        r => r.availability?.success === 9 && r.availability?.total === 12,
       )
-      const sgRecord = Object.values(afterBasicLatest).find(r => r.availability?.success === 1)
+      const sgRecord = Object.values(afterBasicLatest).find(r => r.availability?.success === 3)
       assert.ok(jpRecord && usRecord && sgRecord, 'Expected all 3 node latest records after basic runs')
       assert.equal(usRecord.basic?.httpsMs, null)
       assert.equal(usRecord.basic?.available, false)
-      assertAvailabilityStats(jpRecord.availability, 4, 4)
-      assertAvailabilityStats(usRecord.availability, 3, 4)
-      assertAvailabilityStats(sgRecord.availability, 1, 4)
+      assertAvailabilityStats(jpRecord.availability, 12, 12, 4)
+      assertAvailabilityStats(usRecord.availability, 9, 12, 4)
+      assertAvailabilityStats(sgRecord.availability, 3, 12, 4)
       assert.equal(jpRecord.ai, null)
       assert.equal(usRecord.ai, null)
 
@@ -206,9 +206,9 @@ test.describe('T4-S03 Incremental Probe Lifecycle', () => {
       const jpMerged = afterAiLatest[jpRecord.nodeKey]
       const usMerged = afterAiLatest[usRecord.nodeKey]
       const sgMerged = afterAiLatest[sgRecord.nodeKey]
-      assertAvailabilityStats(jpMerged.availability, 4, 4)
-      assertAvailabilityStats(usMerged.availability, 3, 4)
-      assertAvailabilityStats(sgMerged.availability, 1, 4)
+      assertAvailabilityStats(jpMerged.availability, 12, 12, 4)
+      assertAvailabilityStats(usMerged.availability, 9, 12, 4)
+      assertAvailabilityStats(sgMerged.availability, 3, 12, 4)
       expect(jpMerged.basic?.httpsMs).toBe(jpRecord.basic?.httpsMs)
       expect(usMerged.basic?.available).toBe(false)
       assertThreeSurfaceAi(jpMerged.ai?.results)

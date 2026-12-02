@@ -1670,12 +1670,16 @@ test('FE-I6-02: QualitySchedulePanel renders saveError inside .settings-save-bar
   const app = createApplication({ directory: dir, tickMs: 0, password: PASSWORD, verify: async () => null })
   const pageErrors: string[] = []
   const consoleErrors: string[] = []
-  let expectSimulated500 = false
+  const simulated500Urls: string[] = []
   page.on('pageerror', err => pageErrors.push(err.message))
   page.on('console', msg => {
     if (msg.type() === 'error') {
       const text = msg.text()
-      if (expectSimulated500 && text.includes('500')) return
+      const index = simulated500Urls.indexOf(msg.location().url)
+      if (index !== -1 && text.includes('Failed to load resource') && text.includes('status of 500')) {
+        simulated500Urls.splice(index, 1)
+        return
+      }
       consoleErrors.push(text)
     }
   })
@@ -1707,6 +1711,7 @@ test('FE-I6-02: QualitySchedulePanel renders saveError inside .settings-save-bar
       if (failNextSaveWith && new URL(route.request().url()).pathname === '/api/quality/schedule' && route.request().method() === 'POST') {
         const message = failNextSaveWith
         failNextSaveWith = null
+        simulated500Urls.push(route.request().url())
         await route.fulfill({
           status: 500,
           contentType: 'application/json',
@@ -1717,11 +1722,9 @@ test('FE-I6-02: QualitySchedulePanel renders saveError inside .settings-save-bar
       await route.continue()
     })
 
-    expectSimulated500 = true
     const err500Desktop = page.waitForResponse(r => new URL(r.url()).pathname === '/api/quality/schedule' && r.request().method() === 'POST' && r.status() === 500)
     await saveBar.getByRole('button', { name: '保存定时配置' }).click()
     await err500Desktop
-    expectSimulated500 = false
 
     await expect(saveBar.getByRole('alert')).toContainText('模拟定时配置保存失败')
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0)
@@ -1737,11 +1740,9 @@ test('FE-I6-02: QualitySchedulePanel renders saveError inside .settings-save-bar
     await expect(saveBar).toBeVisible()
 
     failNextSaveWith = '模拟移动端保存失败'
-    expectSimulated500 = true
     const err500Mobile = page.waitForResponse(r => new URL(r.url()).pathname === '/api/quality/schedule' && r.request().method() === 'POST' && r.status() === 500)
     await saveBar.getByRole('button', { name: '保存定时配置' }).click()
     await err500Mobile
-    expectSimulated500 = false
 
     await expect(saveBar.getByRole('alert')).toContainText('模拟移动端保存失败')
     await expect(page.locator('[data-sonner-toast]')).toHaveCount(0)

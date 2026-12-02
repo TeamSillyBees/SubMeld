@@ -44,7 +44,7 @@ interface QualityDeviceSummary {
 }
 
 test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Availability (F2, F4, F5)', () => {
-  test('T3-P02-01 (F2,F4,F5): cleaned legacy workspace starts with empty quality-latest, accumulates 4 basic checks into rolling availability, and preserves stats on AI-only run', async () => {
+  test('T3-P02-01 (F2,F4,F5): migration recovers legacy requests and subsequent basic and AI checks preserve per-probe windows', async () => {
     let subServer: MockSubServer | undefined
     let harness: AppHarness | undefined
 
@@ -82,7 +82,7 @@ test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Avail
         },
       })
 
-      // (F2,F4): Legacy snapshot fields are stripped and quality-latest starts clean
+      // (F2,F4): Old snapshot fields are removed and the two retained raw requests are recovered.
       const storedProfile = harness.readDbDoc<Record<string, unknown>>('profiles', profileId)
       expect(storedProfile).toBeDefined()
       assertNoLegacyAiStrings(storedProfile)
@@ -98,8 +98,9 @@ test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Avail
 
       const initialLatest = await harness.apiGet<Record<string, unknown>>('/api/quality/latest', { profile: profileId })
       expect(initialLatest.status).toBe(200)
-      expect(initialLatest.data).toEqual({})
-      expect(harness.listDbSpace(`quality-latest/${profileId}`)).toEqual([])
+      const migrated = unwrapLatestForDevice(initialLatest.data, legacyDeviceId)
+      assertAvailabilityStats(migrated[`${legacySourceId}/${legacyNodeId}`].availability, 2, 2, 1)
+      expect(harness.listDbSpace(`quality-latest/${profileId}`)).toHaveLength(1)
 
       // Add live subscription source and pair v4 (2.0.0) probe
       const stateRes = await harness.apiGet<StateResponse>('/api/state', { profile: profileId })
@@ -195,12 +196,12 @@ test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Avail
       expect(afterBasicRes.status).toBe(200)
       const latestAfterBasic = unwrapLatestForDevice(afterBasicRes.data, v4Device.id)
 
-      assertAvailabilityStats(latestAfterBasic[usKey]?.availability, 3, 4)
-      expect(latestAfterBasic[usKey]?.availability?.window).toEqual([true, true, true, false])
+      assertAvailabilityStats(latestAfterBasic[usKey]?.availability, 6, 8, 4)
+      expect(latestAfterBasic[usKey]?.availability?.window).toEqual([{ success: 2, total: 2 }, { success: 2, total: 2 }, { success: 2, total: 2 }, { success: 0, total: 2 }])
       expect(latestAfterBasic[usKey]?.basic?.available).toBe(false)
       expect(latestAfterBasic[usKey]?.ai).toBeNull()
 
-      assertAvailabilityStats(latestAfterBasic[jpKey]?.availability, 4, 4)
+      assertAvailabilityStats(latestAfterBasic[jpKey]?.availability, 8, 8, 4)
       expect(latestAfterBasic[jpKey]?.basic?.available).toBe(true)
 
       expect(latestAfterBasic[infoKey]?.basic?.infoNode).toBe(true)
@@ -230,12 +231,12 @@ test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Avail
       const latestAfterAi = unwrapLatestForDevice(afterAiRes.data, v4Device.id)
 
       // Availability & basic preserved verbatim across AI-only check
-      assertAvailabilityStats(latestAfterAi[usKey]?.availability, 3, 4)
-      expect(latestAfterAi[usKey]?.availability?.window).toEqual([true, true, true, false])
+      assertAvailabilityStats(latestAfterAi[usKey]?.availability, 6, 8, 4)
+      expect(latestAfterAi[usKey]?.availability?.window).toEqual([{ success: 2, total: 2 }, { success: 2, total: 2 }, { success: 2, total: 2 }, { success: 0, total: 2 }])
       expect(latestAfterAi[usKey]?.basic?.available).toBe(false)
       assertThreeSurfaceAi(latestAfterAi[usKey]?.ai?.results)
 
-      assertAvailabilityStats(latestAfterAi[jpKey]?.availability, 4, 4)
+      assertAvailabilityStats(latestAfterAi[jpKey]?.availability, 8, 8, 4)
       expect(latestAfterAi[jpKey]?.basic?.httpsMs).toBe(latestAfterBasic[jpKey]?.basic?.httpsMs)
       assertThreeSurfaceAi(latestAfterAi[jpKey]?.ai?.results)
 
@@ -332,8 +333,8 @@ test.describe('T3-P02 Legacy Cleanup, Per-Probe Latest Store & Multi-Check Avail
       const latestA = unwrapLatestForDevice(latestARes.data, devA.id)
       const latestB = unwrapLatestForDevice(latestBRes.data, devB.id)
 
-      assertAvailabilityStats(latestA[nodeKey]?.availability, 20, 20)
-      assertAvailabilityStats(latestB[nodeKey]?.availability, 1, 2)
+      assertAvailabilityStats(latestA[nodeKey]?.availability, 40, 40, 20)
+      assertAvailabilityStats(latestB[nodeKey]?.availability, 2, 4, 2)
     } finally {
       await harness?.close()
       await subServer?.close()

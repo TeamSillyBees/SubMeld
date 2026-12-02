@@ -26,7 +26,7 @@ sudo submeld-probe install
 
 ## 创建检测任务
 
-在「节点管理 → 质量检测」选择「已勾选」或「当前筛选」。筛选范围包括全部分页，单次最多 1,024 个节点。选择执行探针、采样轮数和可选的下载测速、AI 平台检测，再点击「创建检测任务」。开启下载测速时，面板会显示本批的下载流量上限。
+在「节点管理 → 质量检测」选择「已勾选」或「当前筛选」。筛选范围包括全部分页，单次最多 1,024 个节点。选择执行探针、每族正式采样次数和可选的下载测速、AI 平台检测，再点击「创建检测任务」。开启下载测速时，面板会显示本批的下载流量上限。
 
 每台在线且版本兼容的探针同时执行一个任务，最多另有 5 项排队。已入队的任务保留 24 小时，可以取消或改派。探针正常退出时主动通知工作台，失联 35 秒后显示离线。电脑恢复连接后继续领取排队任务。运行中断且两分钟没有进度的任务标记为失败。工作台提供检测进度、节点详情和 JSON 报告。
 
@@ -36,7 +36,7 @@ sudo submeld-probe install
 
 - 在两种系统上运行 `submeld-probe status` 可查看服务状态和开机自启状态。
 - Windows 的日志和本地报告分别位于 `%ProgramData%\SubMeldProbe\logs` 和 `%ProgramData%\SubMeldProbe\reports`。Linux 使用 `journalctl -u submeld-probe.service` 查看日志，本地报告在 `/var/lib/submeld-probe/reports/`。
-- 更新时先升级工作台，再从工作台下载探针安装包，在任务空闲时重新运行本系统的两条安装命令。探针 2.0.3 使用协议 4 上报真实外网连通、送中排除与流式下载指标（含 Antigravity 检测），新版工作台兼容 2.0.0+ 探针报告，已有配对可以沿用。
+- 更新时先升级工作台，再从工作台下载探针安装包，在任务空闲时重新运行本系统的两条安装命令。探针 2.1.0 使用协议 5 分别上报 IPv4、IPv6 入口。新版工作台也接受 2.0.x 探针的协议 4 报告，已有配对可以沿用。旧报告的正式采样计入整体可用率，入口地址族显示为未知。
 - 要更换电脑，在工作台展开常驻探针并选择「解除配对」。这台探针的待执行和运行中任务会取消。新电脑使用新的配对链接。已安装的电脑可以运行 `submeld-probe install --pair` 重新登记。Linux 安装、更新和卸载命令前加 `sudo`。
 - 卸载时先运行 `submeld-probe uninstall`，再运行 `npm uninstall --global submeld-quality-probe`。已有报告保存在数据目录。电脑离线卸载时，还需在工作台解除原配对。
 
@@ -44,7 +44,8 @@ sudo submeld-probe install
 
 | 指标 | 测量方法 |
 | --- | --- |
-| 可用性与延迟 | 每个节点先预热一次，再通过 HTTP/2（自动回退 HTTP/1.1）建立 2–8 次新连接到 `https://www.google.com/generate_204`。建连和 TLS 握手共用 6 秒预算，握手后另给响应 3 秒。正式采样取得 204 后，进一步校验 `www.google.com/robots.txt`、`www.youtube.com/robots.txt` 与 `redirector.googlevideo.com/report_mapping` 的真实响应体以排除伪造 204 与大包阻断。入口预解析自动忽略 `198.18.0.0/15` 等 Fake-IP。 |
+| 请求可用率 | 对每个可测入口族固定拨号 IP，预热一次，再通过 HTTP/2（自动回退 HTTP/1.1）建立 2–8 次新连接到 `https://www.google.com/generate_204`。正式请求收到 204 计成功，其余计失败。工作台按探针和节点汇总最近 20 轮，整体与分族共享窗口，预热和 TCP 预连独立于计数。 |
+| 本轮可用性 | 建连和 TLS 握手共用 6 秒预算，握手后另给响应 3 秒。取得 204 后，校验 `www.google.com/robots.txt`、`www.youtube.com/robots.txt` 与 `redirector.googlevideo.com/report_mapping` 的真实响应体，以识别伪造 204 与大包阻断。 |
 | TLS RTT | 完成 HTTP CONNECT 后开始计时，到 TLS 握手成功为止。报告保存每轮数据及成功握手的中位数，单位为毫秒。 |
 | HTTPS 延迟 | 从建立本地代理连接到收到目标 204 响应头的耗时，汇总成功样本的中位数。失败详情区分未完成握手、握手后未收到响应头、收到其他 HTTP 状态码、真实外网内容校验失败（`site_blocked`）与送中/境内出口（`cn_exit`）。 |
 | 抖动与丢包率 | 抖动取相邻成功 HTTPS 样本耗时差的绝对值均值。丢包率采用失败 HTTPS 请求数除以正式采样数。样本不足时相应指标为 `null`。 |

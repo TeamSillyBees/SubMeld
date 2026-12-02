@@ -37,6 +37,7 @@ export const source = z.object({
 const groupPattern = text(maxPatternLength).refine(value => !compilePoolPattern(value).error, '请填写有效的 RE2 正则表达式。')
 const qualityCondition = z.strictObject({
   alive: z.boolean().optional(), minAvailability: z.number().min(0).max(1).optional(),
+  minIpv4Availability: z.number().min(0).max(1).optional(), minIpv6Availability: z.number().min(0).max(1).optional(),
   maxLatencyMs: z.number().min(0).max(600000).optional(),
   maxLossRate: z.number().min(0).max(1).optional(), minBandwidthMbps: z.number().min(0).max(1000000).optional(),
   aiAll: z.boolean().optional(), aiSurfaces: z.array(z.enum(surfaces)).max(surfaces.length).optional(),

@@ -141,11 +141,11 @@ test.describe('T3-P12 Multi-Check Availability x Single-Probe Group Eval x Inlin
         (await harness.apiGet(`/api/quality/latest?deviceId=${encodeURIComponent(probe1Id)}`)).data,
         probe1Id,
       )
-      assertAvailabilityStats(p1Latest[usKey].availability, 4, 5)
+      assertAvailabilityStats(p1Latest[usKey].availability, 12, 15, 5)
       assert.equal(p1Latest[usKey].basic?.available, false)
-      assertAvailabilityStats(p1Latest[jpKey].availability, 3, 5)
+      assertAvailabilityStats(p1Latest[jpKey].availability, 9, 15, 5)
       assert.equal(p1Latest[jpKey].basic?.available, true)
-      assertAvailabilityStats(p1Latest[sgKey].availability, 5, 5)
+      assertAvailabilityStats(p1Latest[sgKey].availability, 15, 15, 5)
 
       // Probe-2 5 basic checks: JP = 5/5 (100%), US = 1/5 (20%), SG = 0/5 (0%)
       for (let i = 1; i <= 5; i++) {

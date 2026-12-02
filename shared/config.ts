@@ -2,6 +2,7 @@ import type { Base, Draft, EvaluatedRule, FilteredNode, Group, Issue, MatchResul
 import ipaddr from 'ipaddr.js'
 import { builtins, regionLabel, reservedNames, ruleTypes } from './catalog.ts'
 import { latestQualitySnapshot, type LatestQualityMap } from './quality-snapshot.ts'
+import { preferredEntry } from './availability.ts'
 import { hasQualityConditions, resolvePool, memberSourceIds } from './group-filter.ts'
 import { isCatalogRuleSet, publicRuleProvider } from './rule-sets.ts'
 
@@ -376,7 +377,7 @@ function networkConfig(base: Base) {
   const dns = base.dns
   return {
     'mixed-port': base.port, mode: base.mode, 'log-level': base.logLevel,
-    ...(base.ipv6 !== undefined ? { ipv6: base.ipv6 } : {}),
+    ipv6: base.ipv6 ?? true,
     ...(base.advanced?.profile ? { profile: base.advanced.profile } : {}),
     ...(base.advanced?.sniffer ? { sniffer: base.advanced.sniffer } : {}),
     ...(base.httpPort ? { port: base.httpPort } : {}),
@@ -388,7 +389,7 @@ function networkConfig(base: Base) {
     dns: {
       ...base.advanced?.dns,
       enable: dns.enabled, 'enhanced-mode': dns.mode,
-      ...(base.ipv6 !== undefined ? { ipv6: base.ipv6 } : {}),
+      ipv6: base.ipv6 ?? true,
       nameserver: dns.nameservers, 'default-nameserver': dns.bootstrap,
       ...(dns.useHosts !== undefined ? { 'use-hosts': dns.useHosts } : {}),
       ...(dns.respectRules !== undefined ? { 'respect-rules': dns.respectRules } : {}),
@@ -400,9 +401,44 @@ function networkConfig(base: Base) {
   }
 }
 
-export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: ProviderMap, withConfig: true, quality?: LatestQualityMap | null): Projection & { config: MihomoConfig }
+function subscriptionProxies(draft: Draft, nodes: FilteredNode[], groups: Projection['groups'], quality: LatestQualityMap | null, scheduledDevice?: string | null) {
+  const bindings = new Map(draft.groups.filter(g => g.enabled && g.qualityDeviceId).map(g => [g.id, g.qualityDeviceId!]))
+  const devices = [...new Set(bindings.values())]
+  const fallback = devices.length === 1 ? devices[0] : scheduledDevice
+  const candidates = devices.length ? devices : Object.keys(quality ?? {})
+  const memberDevice = new Map<string, string>()
+  for (const group of groups) {
+    const device = bindings.get(group.id)
+    if (!device) continue
+    for (const member of group.members) {
+      if (member.kind === 'node' && !memberDevice.has(member.key)) memberDevice.set(member.key, device)
+    }
+  }
+  return nodes.map(node => {
+    const connection = node.raw.connection
+    let device = memberDevice.get(node.key) ?? fallback
+    if (!device) {
+      const observed = candidates.filter(id => {
+        const families = quality?.[id]?.[node.key]?.availability?.families
+        return families && (families.ipv4.state !== 'unknown' || families.ipv6.state !== 'unknown')
+      })
+      if (observed.length === 1) device = observed[0]
+    }
+    const stats = device ? quality?.[device]?.[node.key]?.availability : null
+    const existing = connection?.['ip-version']
+    const server = String(connection?.server ?? '')
+    let version = preferredEntry(existing, stats)
+    if (existing !== 'ipv4' && existing !== 'ipv6') {
+      if (ipaddr.isValid(server)) version = ipaddr.parse(server).kind() === 'ipv6' ? 'ipv6-prefer' : 'ipv4-prefer'
+      else if (draft.base.ipv6 === false) version = 'ipv4-prefer'
+    }
+    return { ...connection, name: node.name, 'ip-version': version }
+  })
+}
+
+export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: ProviderMap, withConfig: true, quality?: LatestQualityMap | null, scheduledDevice?: string | null): Projection & { config: MihomoConfig }
 export function evaluate(draft: Draft, sourceData: SourceMap, ruleData?: ProviderMap, withConfig?: false, quality?: LatestQualityMap | null): Projection
-export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: ProviderMap = {}, withConfig = false, quality: LatestQualityMap | null = null): Projection & { config?: MihomoConfig } {
+export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: ProviderMap = {}, withConfig = false, quality: LatestQualityMap | null = null, scheduledDevice?: string | null): Projection & { config?: MihomoConfig } {
   const issues: Issue[] = []
   const issue: ReportIssue = (severity, pane, id, code, message, relatedId) => issues.push({ severity, pane, id, code, message, relatedId })
   const rows = []
@@ -458,7 +494,7 @@ export function evaluate(draft: Draft, sourceData: SourceMap, ruleData: Provider
     const activeGroup = new Map(draft.groups.filter(group => group.enabled).map(group => [group.id, group]))
     result.config = {
       ...networkConfig(draft.base),
-      proxies: retained.map(row => ({ ...row.raw.connection, name: row.name })),
+      proxies: subscriptionProxies(draft, retained, groups, quality, scheduledDevice),
       'proxy-groups': groups.filter(group => group.enabled).map(group => {
         const settings = activeGroup.get(group.id)!
         const config = { name: group.name, type: group.type, proxies: group.members.map(member => member.name), ...(settings.disableUdp ? { 'disable-udp': true } : {}) }

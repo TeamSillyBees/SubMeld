@@ -94,7 +94,7 @@ export const regionalAutoGroups: (Pick<Group, 'name' | 'type'> & { members: Extr
 
 export const defaultFilter: Filter = { keep: [], exclude: [], keywords: [], manual: [], unknown: 'auto' }
 export const defaultBase: Base = {
-  mode: 'rule', logLevel: 'info', port: 7890, ipv6: false, allowLan: false,
+  mode: 'rule', logLevel: 'info', port: 7890, ipv6: true, allowLan: false,
   concurrent: false, unifiedDelay: false, findProcess: 'strict',
   dns: {
     enabled: false, mode: 'fake-ip', nameservers: ['https://dns.alidns.com/dns-query'],

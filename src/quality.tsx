@@ -141,7 +141,7 @@ function QualityDialog({ selected, filtered, close, supplement, bandwidth }: { s
         {targetDevice && <p className="field-note muted">最近心跳 {formatTime(targetDevice.lastSeenAt)}</p>}
         <section className="quality-section"><Toggle label="常规质量检测" checked={config.basic} onChange={v => setConfig(c => ({ ...c, basic: v, bandwidth: v ? c.bandwidth : false }))}
           detail="校验 Google 与 YouTube 真实连通性、测量 TLS/HTTPS 延迟与丢包率，自动排除送中节点并更新可用率。" />
-          <FieldGroup className="form-grid">{config.basic && <NumberChoice label="采样轮数" value={config.rounds} options={[2, 3, 5, 8]} onChange={n => set('rounds', n)} unit=" 轮" />}
+          <FieldGroup className="form-grid">{config.basic && <NumberChoice label="每族正式采样次数" value={config.rounds} options={[2, 3, 5, 8]} onChange={n => set('rounds', n)} unit=" 次" />}
             <NumberChoice label="并行节点数" value={config.concurrency} options={[1, 3, 6, 8, 12]} onChange={n => set('concurrency', n)} /></FieldGroup></section>
         <section className="quality-section"><Toggle label="下载测速" checked={config.basic && config.bandwidth} disabled={!config.basic} onChange={v => set('bandwidth', v)}
           detail="仅测真连通节点，通过 Google 边缘持续拉流评估视频播放稳定性与带宽，达到时长或流量上限即停止。" />

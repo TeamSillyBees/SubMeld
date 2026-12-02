@@ -1,6 +1,5 @@
 import type { Diff, Draft, EntryKind, Library, Metadata, Profile, Projection, Provider, ProviderData, ProviderMap, ProviderRecord, Source, SourceData, SourceMap, SourceNodes, SourceRecord, SourceSummary, SubscriptionInfo, UpdateLog, Version, VersionSummary, WorkspaceState, WorkspaceStatus } from '../shared/model.ts'
 import type { LatestQualityMap } from '../shared/quality-snapshot.ts'
-import { hasQualityConditions } from '../shared/group-filter.ts'
 import { isSubscriptionNotice } from '../shared/quality-options.ts'
 import { qualitySpaces } from './quality.ts'
 import type { QualityNode } from '../shared/quality.ts'
@@ -232,7 +231,7 @@ export function createWorkspace({ store, verify, remote, loadRuleSetList, tickMs
 
   async function compile(profile: Profile, recipe: Draft, useDraft: boolean, quality: LatestQualityMap | null, replacement?: { key: string; data: Dataset }): Promise<Compilation> {
     const { nodes, providers } = dataFor(profile, recipe, useDraft, replacement)
-    const compiled = evaluate(recipe, nodes, providers, true, quality)
+    const compiled = evaluate(recipe, nodes, providers, true, quality, store.get(qualitySpaces(profile.id).schedules, 'config')?.targetDeviceId)
     const secrets = getAllSecrets([
       ...recipe.sources.map(source => source.url),
       ...Object.values(nodes).flatMap(data => data?.urls ?? []),
@@ -560,8 +559,7 @@ export function createWorkspace({ store, verify, remote, loadRuleSetList, tickMs
         if (schedule && !schedule.autoRefreshGroups) return
       }
       const active = activeVersion(profile)
-      if (!active || active.kind === 'rollback' ||
-          !active.recipe.groups.some(g => g.enabled && g.members.some(m => m.kind === 'pool' && hasQualityConditions(m.quality)))) return
+      if (!active || active.kind === 'rollback') return
       const compiled = await compile(profile, active.recipe, false, latestQualityFor(profile.id))
       if (compiled.yaml && compiled.yaml !== active.yaml) {
         store.transaction(() => insertVersion(profile, active.recipe, compiled, 'auto', active.seq))

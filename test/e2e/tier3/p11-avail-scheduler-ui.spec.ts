@@ -153,9 +153,9 @@ test.describe('T3-P11 Multi-Check Availability x Quality Scheduler x Unified AI 
         (await harness.apiGet(`/api/quality/latest?deviceId=${encodeURIComponent(deviceId)}`)).data,
         deviceId,
       )
-      assertAvailabilityStats(latest[usKey].availability, 4, 4)
-      assertAvailabilityStats(latest[jpKey].availability, 3, 4)
-      assertAvailabilityStats(latest[hkKey].availability, 2, 4)
+      assertAvailabilityStats(latest[usKey].availability, 12, 12, 4)
+      assertAvailabilityStats(latest[jpKey].availability, 9, 12, 4)
+      assertAvailabilityStats(latest[hkKey].availability, 6, 12, 4)
       assertThreeSurfaceAi(latest[jpKey].ai?.results)
 
       // (F5, F8) Verify #/nodes displays rolling availability percentages + 3-surface AI column & sorts by 可用率

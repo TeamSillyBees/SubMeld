@@ -12,9 +12,10 @@ import {
   type NodeQuality, type QualitySnapshot,
 } from '../shared/quality-snapshot.ts'
 import { group, read } from '../server/schema.ts'
+import { windowSummary } from '../shared/availability.ts'
 
-test('R1 surface contracts & protocol v4 constants match specification', () => {
-  assert.equal(probeProtocol, 4)
+test('AI surface contracts and current probe protocol', () => {
+  assert.equal(probeProtocol, 5)
   assert.equal(minimumProbeVersion, '2.0.0')
   assert.deepEqual(surfaces, ['chatgptWeb', 'chatgptApp', 'gemini', 'antigravity'])
   assert.deepEqual(surfaceNames, {
@@ -84,18 +85,21 @@ test('qualityConfig, availabilityStatsSchema, latestNodeQualitySchema, and quali
   assert.throws(() => qualityConfig.parse({ ...qualityDefaults, basic: false, ai: false }))
 
   const now = new Date().toISOString()
-  const validStats = { window: [true, false, true, true], total: 4, success: 3, rate: 0.75, updatedAt: now }
+  const stats = (...counts: number[]) => {
+    const window = counts.map(success => ({ success, total: 2 }))
+    return { ...windowSummary(window), window, updatedAt: now }
+  }
+  const validStats = stats(2, 0, 2, 2)
   assert.deepEqual(availabilityStatsSchema.parse(validStats), validStats)
-  assert.deepEqual(availabilityStatsSchema.parse({ window: [true, false, false], total: 3, success: 1, rate: 1 / 3, updatedAt: now }).total, 3)
-  assert.deepEqual(availabilityStatsSchema.parse({ window: [], total: 0, success: 0, rate: 0, updatedAt: now }).rate, 0)
+  assert.equal(availabilityStatsSchema.parse(stats(2, 0, 0)).total, 6)
+  assert.equal(availabilityStatsSchema.parse(stats()).rate, 0)
   assert.throws(() => availabilityStatsSchema.parse({ ...validStats, total: 5 }))
   assert.throws(() => availabilityStatsSchema.parse({ ...validStats, success: 2 }))
-  assert.throws(() => availabilityStatsSchema.parse({ window: [true, false], total: 2, success: 1, rate: 0.9, updatedAt: now }))
-  assert.throws(() => availabilityStatsSchema.parse({ window: [true, false, false], total: 3, success: 1, rate: 0.33, updatedAt: now }))
-  assert.throws(() => availabilityStatsSchema.parse({ window: [], total: 0, success: 0, rate: 0.1, updatedAt: now }))
-  assert.throws(() => availabilityStatsSchema.parse({
-    window: Array(21).fill(true), total: 21, success: 21, rate: 1, updatedAt: now,
-  }))
+  assert.throws(() => availabilityStatsSchema.parse({ ...stats(1, 0), rate: 0.9 }))
+  assert.throws(() => availabilityStatsSchema.parse({ ...stats(2, 0, 0), rate: 0.33 }))
+  assert.throws(() => availabilityStatsSchema.parse({ ...stats(), rate: 0.1 }))
+  assert.throws(() => availabilityStatsSchema.parse(stats(...Array(21).fill(1))))
+  assert.throws(() => availabilityStatsSchema.parse({ window: [true], total: 1, success: 1, rate: 1, updatedAt: now }))
 
   const reading: AiReading = { state: 'reachable', evidence: 'web_entry', httpStatus: 200, needsReview: false, providerRegion: 'US' }
   const validLatest = {

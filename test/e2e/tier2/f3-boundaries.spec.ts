@@ -50,7 +50,7 @@ interface LatestRecord {
     aiSkipped?: string
   } | null
   availability: {
-    window: boolean[]
+    window: { success: number; total: number }[]
     total: number
     success: number
     rate: number
@@ -388,7 +388,7 @@ test.describe('F3 Boundaries: Modular Probe Execution & Complete Invariants', ()
       `/api/quality/latest?deviceId=${deviceId}`,
     )
     assert.equal(latestAfter1.status, 200)
-    assert.equal(latestAfter1.data[validKey]?.availability?.total, 1)
+    assert.equal(latestAfter1.data[validKey]?.availability?.total, assign1.config.rounds)
     assert.equal(latestAfter1.data[validKey]?.basic?.available, true)
     assertThreeSurfaceAi(latestAfter1.data[validKey]?.ai?.results)
 
@@ -453,7 +453,7 @@ test.describe('F3 Boundaries: Modular Probe Execution & Complete Invariants', ()
       `/api/quality/latest?deviceId=${deviceId}`,
     )
     assert.equal(latestAfter2.status, 200)
-    assert.equal(latestAfter2.data[validKey]?.availability?.total, 1)
+    assert.equal(latestAfter2.data[validKey]?.availability?.total, assign1.config.rounds)
     assert.equal(latestAfter2.data[infoKey]?.ai, null)
     assert.equal(latestAfter2.data[infoKey]?.availability, null)
     assert.equal(latestAfter2.data[invalidKey]?.ai, null)

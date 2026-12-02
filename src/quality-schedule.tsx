@@ -383,7 +383,7 @@ export function QualitySchedulePanel({
           </Field>
 
           <FieldGroup className="form-grid">
-            <NumberChoice label="采样轮数" value={form.basic.rounds} options={[2, 3, 5, 8]} unit=" 轮" onChange={rounds => updateBasic('rounds', rounds)} />
+            <NumberChoice label="每族正式采样次数" value={form.basic.rounds} options={[2, 3, 5, 8]} unit=" 次" onChange={rounds => updateBasic('rounds', rounds)} />
             <NumberChoice label="并行节点数" value={form.basic.concurrency} options={[1, 3, 6, 8, 12]} onChange={concurrency => updateBasic('concurrency', concurrency)} />
           </FieldGroup>
 

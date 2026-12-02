@@ -9,13 +9,13 @@ export function aiSkipReason(row: { lossRate: number | null; httpsMedianMs: numb
   return null
 }
 export const maxQualityNodes = 1024
-export const probeProtocol = 4
+export const probeProtocol = 5
 export const probeQueueLimit = 5
 export const probePollMs = 25_000
 export const minimumProbeVersion = '2.0.0'
 export function compatibleProbe(device: { protocolVersion?: number; agentVersion?: string }) {
   const version = device.agentVersion?.match(/^(\d+)\.(\d+)\.(\d+)$/)
-  if (!version || device.protocolVersion !== probeProtocol) return false
+  if (!version || (device.protocolVersion !== 4 && device.protocolVersion !== probeProtocol)) return false
   const minimum = minimumProbeVersion.split('.').map(Number)
   for (let i = 0; i < minimum.length; i++) {
     const difference = Number(version[i + 1]) - minimum[i]

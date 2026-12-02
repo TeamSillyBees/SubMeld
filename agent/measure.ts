@@ -170,8 +170,14 @@ async function sample(outlet: Outlet, signal: AbortSignal, target: string): Prom
         clearTimeout(deadline)
         deadline = setTimeout(() => budget.abort(), 3000)
       })
-    return { tlsMs, httpsMs, httpStatus }
-  } catch { signal.throwIfAborted(); return { tlsMs, httpsMs: null } }
+    return { tlsMs, httpsMs, httpStatus, ...(httpsMs === null && { failure: 'unexpected_status' }) }
+  } catch (error) {
+    signal.throwIfAborted()
+    const code = (error as NodeJS.ErrnoException)?.code ?? ''
+    const failure = budget.signal.aborted || code === 'ETIMEDOUT' ? 'timeout'
+      : /TLS|SSL|CERT|SELF_SIGNED|VERIFY_LEAF/.test(code) ? 'tls' : tlsMs !== null ? 'https' : 'connection'
+    return { tlsMs, httpsMs: null, failure }
+  }
   finally { clearTimeout(deadline) }
 }
 function median(values: number[]) {

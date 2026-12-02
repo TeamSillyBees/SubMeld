@@ -4,6 +4,7 @@ import type { Group, MihomoConfig, Projection, Service, WorkspaceState } from '.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import net from 'node:net'
@@ -14,9 +15,11 @@ import { test } from 'node:test'
 import { parse, stringify } from 'yaml'
 import { defaultFilter } from '../shared/catalog.ts'
 import { poolCondition } from '../shared/group-filter.ts'
+import { entryFamilies, testedEntry } from '../shared/availability.ts'
 import { defaultQualityScheduleConfig, qualityDefaults, surfaces, type AiResults, type Assignment, type DevicePairing, type QualityRow, type QualityScheduleConfig, type ScheduleRunResult } from '../shared/quality.ts'
 import { minimumProbeVersion, probeProtocol } from '../shared/quality-options.ts'
 import { createApplication } from '../server/http.ts'
+import { binaryName } from '../server/core.ts'
 import { download } from '../server/remote.ts'
 import { refreshWorkspace } from '../src/workspace-sync.ts'
 
@@ -52,7 +55,7 @@ test('file source credentials stay server-side through edits, publication and so
   assert.equal('match' in matched && matched.match?.serviceId, entry.id)
   await work.publish(saved.id, saved.revision)
   const published = parse(work.activeVersion(work.profileFor(saved.id))!.yaml)
-  assert.deepEqual(published.proxies, nodes)
+  assert.deepEqual(published.proxies, nodes.map(node => ({ ...node, 'ip-version': 'ipv4-prefer' })))
   assert.deepEqual(published.rules, ['RULE-SET,google,DIRECT'])
   assert.equal(published['rule-providers'].google.path, './ruleset/google.mrs')
   const second = await work.profiles(saved.id, { action: 'create', title: 'Transfer' })
@@ -424,7 +427,8 @@ test('authentication, isolated source drafts, scheduled publishing, failure reco
 
 test('GET /api/quality/latest, incremental agent/complete linkage to /sub/:token, and removed snapshot route', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'submeld-http-quality-latest-'))
-  const app = createApplication({ directory, tickMs: 0, password: admin, verify: async () => null })
+  const binary = process.env.SUBMELD_MIHOMO_BIN ?? resolve('bin', binaryName)
+  const app = createApplication({ directory, tickMs: 0, password: admin, ...(existsSync(binary) ? { binary } : { verify: async () => null }) })
   const root = await listen(app.server)
   t.after(async () => {
     await app.close()
@@ -453,7 +457,10 @@ test('GET /api/quality/latest, incremental agent/complete linkage to /sub/:token
   const draftRes = await authed('/api/draft', {
     revision: state0.revision,
     draft: { ...state0.draft, sources: [source] },
-    localNodes: { [source.id]: [proxy('Node-A', 8001), proxy('Node-B', 8002)] },
+    localNodes: { [source.id]: [
+      { name: 'Node-A', type: 'trojan', server: 'dual.example.net', port: 8001, password: 'test', sni: 'tls.example.net', alpn: ['h2'] },
+      { ...proxy('Node-B', 8002), 'ip-version': 'ipv4' },
+    ] },
   })
   assert.equal(draftRes.status, 200)
   const savedDraft = await draftRes.json() as WorkspaceState
@@ -537,7 +544,7 @@ test('GET /api/quality/latest, incremental agent/complete linkage to /sub/:token
   assert.equal(latestAll[deviceId][keys[0]].ai?.results?.chatgptWeb.state, 'reachable')
   assert.equal(latestAll[deviceId][keys[0]].availability?.rate, 1)
   assert.equal(latestAll[deviceId][keys[1]].availability?.rate, 0)
-  assert.equal(latestAll[deviceId][keys[1]].availability?.total, 1)
+  assert.equal(latestAll[deviceId][keys[1]].availability?.total, 2)
 
   const latestScoped = await (await authed(`/api/quality/latest?deviceId=${deviceId}`)).json() as Record<string, unknown>
   assert.deepEqual(Object.keys(latestScoped).sort(), [...keys].sort())
@@ -546,6 +553,75 @@ test('GET /api/quality/latest, incremental agent/complete linkage to /sub/:token
   // /sub/:token reflects auto-published version with Node-A only
   const updatedConfig = parse(await (await fetch(subUrl)).text()) as MihomoConfig
   assert.deepEqual(updatedConfig['proxy-groups'][0].proxies, ['Node-A'])
+
+  await t.test('publishes per-family request preferences to the same URL with unchanged group members', async () => {
+    const subscription = async () => parse(await (await fetch(subUrl)).text()) as MihomoConfig
+    assert.equal(initialConfig.ipv6, true)
+    assert.equal(initialConfig.dns.ipv6, true)
+    const draft = structuredClone(withGroup.draft)
+    delete draft.base.ipv6 // An existing plan with no explicit choice.
+    draft.groups[0].members = [poolCondition()]
+    async function save() {
+      const current = await (await authed('/api/state')).json() as WorkspaceState
+      const saved = await authed('/api/draft', { revision: current.revision, draft })
+      assert.equal(saved.status, 200)
+      return (await saved.json() as WorkspaceState).revision
+    }
+    assert.equal((await authed('/api/publish', { revision: await save() })).status, 200)
+    const legacy = await subscription()
+    assert.equal(legacy.ipv6, true)
+    assert.equal(legacy.dns.ipv6, true)
+    async function measure(v4?: number, v6?: number) {
+      const rounds = v4 === undefined ? 2 : 8
+      const job = await (await authed('/api/quality/queue', { targetDeviceId: deviceId, keys: [keys[0]],
+        config: { ...qualityDefaults, rounds, ai: false } })).json() as Assignment
+      const assignment = await (await agentPost('poll', secret, { profileId, worker, capabilities })).json() as Assignment
+      const row: QualityRow = { ...basicRows[0] }
+      if (v4 !== undefined && v6 !== undefined) {
+        const samples = (success: number, family: 'ipv4' | 'ipv6') => Array.from({ length: rounds }, (_, i) => i < success
+          ? { entryFamily: family, tlsMs: 10, httpsMs: 40, httpStatus: 204 }
+          : { entryFamily: family, tlsMs: null, httpsMs: null, failure: 'timeout' as const })
+        const a = samples(v4, 'ipv4'), b = samples(v6, 'ipv6')
+        row.samples = [...a, ...b]
+        row.lossRate = 1 - (v4 + v6) / row.samples.length
+        row.entries = { ipv4: testedEntry('192.0.2.42', a), ipv6: testedEntry('2001:db8::42', b) }
+      }
+      const payload = { profileId, jobId: assignment.jobId, report: { schemaVersion: 1, jobId: assignment.jobId,
+        startedAt: job.createdAt, finishedAt: new Date().toISOString(), results: [row] } }
+      assert.equal((await agentPost('complete', worker, payload)).status, 200)
+    }
+    await measure(1, 8)
+    await measure(2, 8)
+    const first = await subscription()
+    assert.deepEqual(first['proxy-groups'], legacy['proxy-groups'])
+    assert.deepEqual(first.proxies[0], { ...legacy.proxies[0], server: 'dual.example.net', sni: 'tls.example.net', alpn: ['h2'], 'ip-version': 'ipv6-prefer' })
+    assert.equal(first.proxies[1]['ip-version'], 'ipv4')
+
+    // Check both cutoffs in the draft. Keep the unfiltered group in the published plan.
+    draft.groups = entryFamilies.map(f => ({ ...draft.groups[0], id: 'group-' + f, name: f,
+      members: [poolCondition({ quality: f === 'ipv4' ? { minIpv4Availability: 0.9 } : { minIpv6Availability: 0.9 } }), { kind: 'builtin', id: 'DIRECT' }] }))
+    await save()
+    const check = async () => (await (await authed('/api/check', {})).json() as Projection).groups.map(g => g.members.map(m => m.name))
+    assert.deepEqual(await check(), [['DIRECT'], ['Node-A', 'DIRECT']])
+
+    // Unattributed legacy rounds age both families together without contributing family attempts.
+    for (let i = 0; i < 18; i++) await measure()
+    await measure(8, 1)
+    await measure(8, 2)
+    const second = await subscription()
+    assert.deepEqual(second['proxy-groups'], first['proxy-groups'])
+    assert.deepEqual(second.proxies[0], { ...first.proxies[0], 'ip-version': 'ipv4-prefer' })
+    assert.deepEqual(await check(), [['Node-A', 'DIRECT'], ['DIRECT']])
+    const latest = await (await authed('/api/quality/latest?deviceId=' + deviceId)).json()
+    assert.deepEqual(latest[keys[0]].availability.families, {
+      ipv4: { state: 'tested', success: 16, total: 16 }, ipv6: { state: 'tested', success: 3, total: 16 },
+    })
+    draft.base.ipv6 = false
+    assert.equal((await authed('/api/publish', { revision: await save() })).status, 200)
+    const disabled = await subscription()
+    assert.equal(disabled.ipv6, false)
+    assert.equal(disabled.dns.ipv6, false)
+  })
 
   // Profile isolation
   const secondProfile = await (await authed('/api/profiles', { action: 'create', title: 'Empty' })).json() as WorkspaceState

@@ -15,6 +15,7 @@ import { test } from 'node:test'
 import tls from 'node:tls'
 import { classify, inspectPlatforms } from '../agent/ai.ts'
 import { withCore } from '../agent/core.ts'
+import { resolveEntries } from '../agent/preflight.ts'
 import { measureLatency, measureSpeed } from '../agent/measure.ts'
 import { run } from '../agent/run.ts'
 import { qualityDefaults, reportSchema, surfaces, type AiResults, type Assignment, type Progress } from '../shared/quality.ts'
@@ -134,7 +135,9 @@ test('real Mihomo isolates 205 nodes, discards invalid configurations and enforc
   const invalid = { ...nodes[2], connection: { type: 'ss', server: '127.0.0.1', port, cipher: 'invalid-cipher', password: 'fixture' } }
   // Only the preflight resolver knows this name. The child must use its temporary hosts entry.
   const ddns = { ...nodes[0], connection: { ...nodes[0].connection, server: 'entry-probe.invalid' } }
-  t.mock.method(dns, 'lookup', async () => [{ address: '127.0.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }])
+  t.mock.method(dns, 'lookup', async (host: string) => host === 'dual-entry.invalid'
+    ? [{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }]
+    : [{ address: '127.0.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }])
   const small = await run({ ...job, nodes: [ddns, down, invalid], config: { ...configBase, ai: false, bandwidth: true } },
     binary, AbortSignal.timeout(60_000), () => {}, { ...endpoints, exit: 'https://fixture.invalid/empty-exit', exitFallback: 'https://fixture.invalid/fallback-exit' })
   assert.deepEqual(small.results[0].exit, { ip: '192.0.2.10', region: 'JP' })
@@ -274,10 +277,74 @@ test('real Mihomo isolates 205 nodes, discards invalid configurations and enforc
   })
   assert.deepEqual([...aiHosts].sort(), ['android.chat.openai.com', 'antigravity.google', 'api.openai.com', 'chatgpt.com', 'daily-cloudcode-pa.googleapis.com', 'gemini.google.com'].map(h => h + ':443').sort())
   assert.ok(offered.has('h2'))
+  await t.test('pins both real entry sockets while the HTTPS origin and reported exit stay IPv4', async t => {
+    const v6 = http.createServer()
+    let v6Requests = 0
+    v6.on('connect', (_, client) => {
+      v6Requests++
+      const upstream = net.connect(ports[0], '127.0.0.1', () => {
+        client.write('HTTP/1.1 200 Connection established\r\n\r\n')
+        client.pipe(upstream).pipe(client)
+      })
+      upstream.on('error', () => client.destroy())
+      client.on('error', () => upstream.destroy())
+      client.on('close', () => upstream.destroy())
+    })
+    v6.listen({ host: '::1', port, ipv6Only: true })
+    await once(v6, 'listening')
+    t.after(cleanupServer(v6))
+    const dual = { ...down, connection: { ...down.connection, server: 'dual-entry.invalid' } }
+    const report = await run({ ...job, nodes: [dual], config: { ...configBase, ai: false } },
+      binary, AbortSignal.timeout(30_000), () => {}, endpoints)
+    const row = report.results[0]
+    assert.ok(reportSchema.safeParse(report).success)
+    assert.equal(row.exit?.ip, '192.0.2.10')
+    assert.equal(v6Requests, 4) // warmup, two formal samples, exit
+    assert.equal(row.samples.length, 4)
+    assert.deepEqual(row.entries?.ipv6, { state: 'tested', ip: '::1', success: 2, total: 2, failures: [] })
+    const ipv4 = row.entries?.ipv4
+    assert.ok(ipv4?.state === 'tested')
+    assert.equal(ipv4.ip, '127.0.0.1')
+    assert.equal(ipv4.success, 0)
+    assert.equal(ipv4.total, 2)
+    assert.equal(ipv4.failures.length, 2)
+    assert.equal(row.lossRate, 0.5)
+    const forced = { ...dual, connection: { ...dual.connection, 'ip-version': 'ipv6' } }
+    const single = await run({ ...job, nodes: [forced], config: { ...configBase, ai: false } },
+      binary, AbortSignal.timeout(30_000), () => {}, endpoints)
+    assert.deepEqual(single.results[0].entries?.ipv4, { state: 'forced_other' })
+    assert.equal(single.results[0].samples.length, 2)
+    assert.ok(single.results[0].samples.every(s => s.entryFamily === 'ipv6' && s.httpStatus === 204))
+  })
   const reused = net.createServer()
   reused.listen(usedPort, '127.0.0.1')
   await once(reused, 'listening')
   await new Promise<void>(done => reused.close(() => done()))
+})
+
+test('a failed TCP preconnect still leads to formal requests, a missing probe interface does not', { skip }, async t => {
+  const reserved = net.createServer()
+  const port = await listen(reserved)
+  await new Promise<void>(done => reserved.close(() => done()))
+  t.mock.method(dns, 'lookup', async () => [{ address: '127.0.0.1', family: 4 }])
+  const node = { key: 'quality-src/closed01', name: 'closed', sourceName: 'fixture', connection: { type: 'http', server: 'closed.invalid', port } }
+  const job: Assignment = { schemaVersion: 1, jobId: randomUUID(), createdAt: new Date().toISOString(), nodes: [node],
+    config: { ...qualityDefaults, rounds: 2, ai: false } }
+  const report = await run(job, binary, AbortSignal.timeout(30_000), () => {})
+  const row = report.results[0]
+  const entry = row.entries?.ipv4
+  assert.ok(entry?.state === 'tested')
+  assert.deepEqual([entry.ip, entry.success, entry.total, entry.failures.length], ['127.0.0.1', 0, 2, 2])
+  assert.deepEqual(row.samples.map(s => s.entryFamily), ['ipv4', 'ipv4'])
+  const previous = process.env.SUBMELD_PROBE_INTERFACE
+  try {
+    process.env.SUBMELD_PROBE_INTERFACE = 'submeld-test-missing-interface'
+    const targets = await resolveEntries([node], AbortSignal.timeout(3000))
+    assert.deepEqual(targets.get('closed.invalid')?.ipv4, { state: 'no_network' })
+  } finally {
+    if (previous === undefined) delete process.env.SUBMELD_PROBE_INTERFACE
+    else process.env.SUBMELD_PROBE_INTERFACE = previous
+  }
 })
 
 test('cancelling a full-size assignment releases every group of isolated listeners', { skip: !existsSync(binary), timeout: 75_000 }, async () => {

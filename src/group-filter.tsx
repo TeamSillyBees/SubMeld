@@ -9,7 +9,7 @@ import { useProject } from './project.tsx'
 import { PoolQuality, reasonNames } from './pool-quality.tsx'
 import { maxQualityNodes, surfaceNames, surfaces, type Surface } from '../shared/quality-options.ts'
 import { type NodeQuality } from '../shared/quality-snapshot.ts'
-import { stateLabels } from './node-quality.tsx'
+import { familyReading, stateLabels } from './node-quality.tsx'
 import { Button, CheckOption, Field, FieldLegend, FieldSet, Input, Pager, formatNumber, usePage } from './ui.tsx'
 
 const commonRegions = new Set(['US', 'HK', 'JP', 'SG', 'TW', 'KR', 'GB', 'DE', 'FR', 'CA', 'AU', 'unknown'])
@@ -20,9 +20,10 @@ function removalDetail(reason: string, node: NodeView, row: NodeQuality | undefi
   if (reason === 'source') return node.reasons.join('、')
   if (reason === 'nameRegion') return regionLabel(node.region)
   if (!row) return ''
+  if (reason === 'ipv4' || reason === 'ipv6') return familyReading(row.availability, reason)
   if (reason === 'availability') {
     const rate = row.availabilityRate ?? (row.availability && row.availability.total > 0 ? row.availability.rate : null)
-    if (rate != null) return row.availability?.total ? `${Number((rate * 100).toFixed(1))}% (${row.availability.success}/${row.availability.total})` : `${Number((rate * 100).toFixed(1))}%`
+    if (rate != null) return row.availability?.total ? `${Number((rate * 100).toFixed(1))}%（${row.availability.success}/${row.availability.total} 次请求，近 ${row.availability.rounds} 轮）` : `${Number((rate * 100).toFixed(1))}%`
     return ''
   }
   if (reason === 'jitter') return row.jitterMs + ' ms'

@@ -252,7 +252,7 @@ test.describe('Tier 2 — F4 Per-Probe Latest Store & Incremental Merge Boundari
       assertThreeSurfaceAi(rec.ai?.results)
       expect(rec.ai?.results?.chatgptWeb.providerRegion).toBe('JP')
       expect(rec.ai?.results?.gemini.state).toBe('reachable')
-      assertAvailabilityStats(rec.availability, 1, 2)
+      assertAvailabilityStats(rec.availability, 3, 6, 2)
 
       // Verify group evaluation reflects updated basic availability (1/2) & preserved AI
       const checkRes = await harness.apiPost<CheckResponseDto>('/api/check', {})
@@ -354,7 +354,7 @@ test.describe('Tier 2 — F4 Per-Probe Latest Store & Incremental Merge Boundari
       expect(latestRes.status).toBe(200)
       const rec = unwrapLatestForDevice(latestRes.data, deviceId)[nodeKey]
       expect(rec).toBeDefined()
-      assertAvailabilityStats(rec.availability, 1, 1)
+      assertAvailabilityStats(rec.availability, 3, 3, 1)
     } finally {
       await harness.close()
     }

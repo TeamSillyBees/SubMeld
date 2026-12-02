@@ -151,9 +151,9 @@ test.describe('T3-P04 R1 3-Surface AI, Multi-Check Availability & Single-Probe G
       expect(latestRes.status).toBe(200)
       assertNoLegacyAiStrings(latestRes.data)
       const latest = unwrapLatestForDevice(latestRes.data, dev1.id)
-      assertAvailabilityStats(latest[usKey]?.availability, 4, 4)
-      assertAvailabilityStats(latest[jpKey]?.availability, 3, 4)
-      assertAvailabilityStats(latest[hkKey]?.availability, 4, 4)
+      assertAvailabilityStats(latest[usKey]?.availability, 8, 8, 4)
+      assertAvailabilityStats(latest[jpKey]?.availability, 6, 8, 4)
+      assertAvailabilityStats(latest[hkKey]?.availability, 8, 8, 4)
       assertThreeSurfaceAi(latest[usKey]?.ai?.results)
       assertThreeSurfaceAi(latest[hkKey]?.ai?.results)
 

@@ -1,10 +1,11 @@
 import { z } from 'zod'
+import { entryFamilies, sampleFailures, skippedEntries, unresolvedEntries, windowSize, windowSummary, type AvailabilitySummary } from './availability.ts'
 import { maxQualityNodes, surfaces, type Surface } from './quality-options.ts'
 export { maxQualityNodes, qualityDefaults, surfaces, surfaceNames } from './quality-options.ts'
 export type { Surface } from './quality-options.ts'
 
 const integer = (min: number, max: number) => z.number().int().min(min).max(max)
-export const qualityRowErrors = ['invalid_node', 'no_response', 'https_no_response', 'unexpected_status', 'info_node', 'site_blocked', 'cn_exit'] as const
+export const qualityRowErrors = ['invalid_node', 'no_response', 'https_no_response', 'unexpected_status', 'info_node', 'site_blocked', 'cn_exit', 'no_entry'] as const
 export const qualityConfig = z.strictObject({
   basic: z.boolean().default(true),
   rounds: integer(2, 8), concurrency: integer(1, 12), bandwidth: z.boolean(),
@@ -22,8 +23,18 @@ const aiReading = z.strictObject({
 export type AiReading = z.infer<typeof aiReading>
 export type AiResults = Record<Surface, AiReading>
 const ms = z.number().nonnegative().max(600_000)
-export const latencySample = z.strictObject({ tlsMs: ms.nullable(), httpsMs: ms.nullable(), httpStatus: integer(100, 599).optional() })
+export const latencySample = z.strictObject({ tlsMs: ms.nullable(), httpsMs: ms.nullable(), httpStatus: integer(100, 599).optional(),
+  entryFamily: z.enum(entryFamilies).optional(), failure: z.enum(sampleFailures).optional() })
 export type LatencySample = z.infer<typeof latencySample>
+const measuredEntry = z.strictObject({
+  state: z.literal('tested'), ip: z.union([z.ipv4(), z.ipv6()]), success: integer(0, 8), total: integer(1, 8),
+  failures: z.array(z.enum(sampleFailures)).max(8),
+  verificationError: z.enum(['site_blocked', 'cn_exit']).optional(),
+}).refine(e => e.success + e.failures.length === e.total)
+const entryReading = z.discriminatedUnion('state', [measuredEntry, z.strictObject({ state: z.enum(skippedEntries) })])
+export type EntryReading = z.infer<typeof entryReading>
+const entryReadings = z.strictObject({ ipv4: entryReading, ipv6: entryReading }).refine(entries =>
+  entryFamilies.every(f => entries[f].state !== 'tested' || entries[f].ip.includes(':') === (f === 'ipv6')))
 const speedReading = z.strictObject({
   bytes: integer(0, 32 * 1024 ** 2), elapsedMs: ms, averageBps: z.number().nonnegative(), peakBps: z.number().nonnegative(),
   perSecondBps: z.array(z.number().nonnegative()).max(15), stop: z.enum(['bytes', 'duration', 'end', 'error']),
@@ -40,25 +51,36 @@ export const assignmentSchema = z.object({
 export type Assignment = z.infer<typeof assignmentSchema>
 export const resultRow = z.strictObject({
   key: qualityKey, available: z.boolean(), error: z.enum(qualityRowErrors).nullable(),
-  samples: z.array(latencySample).max(8), tlsMedianMs: ms.nullable(), httpsMedianMs: ms.nullable(),
+  samples: z.array(latencySample).max(16), entries: entryReadings.optional(), tlsMedianMs: ms.nullable(), httpsMedianMs: ms.nullable(),
   jitterMs: ms.nullable(), lossRate: z.number().min(0).max(1).nullable(),
   exit: z.strictObject({ ip: z.union([z.ipv4(), z.ipv6()]), region: country.nullable() }).nullable(),
   aiSkipped: z.enum(['missing_exit', 'weak_connection']).optional(),
   speed: speedReading.nullable(), ai: z.record(z.enum(surfaces), aiReading).nullable(),
 })
 export type QualityRow = z.infer<typeof resultRow>
+const availabilityRound = z.strictObject({ success: integer(0, 16), total: integer(0, 16), entries: entryReadings.optional() })
+  .refine(r => r.success <= r.total && (!r.entries || unresolvedEntries(r.entries) && r.total <= 8 || (['success', 'total'] as const).every(key =>
+    entryFamilies.reduce((sum, f) => {
+      const e = r.entries![f]
+      return sum + (e.state === 'tested' ? e[key] : 0)
+    }, 0) === r[key])))
+export type AvailabilityRound = z.infer<typeof availabilityRound>
+const familyStats = z.strictObject({ success: integer(0, 160), total: integer(0, 160), state: z.enum(['tested', 'unknown', ...skippedEntries]),
+  verificationError: z.enum(['site_blocked', 'cn_exit']).optional() })
 export const availabilityStatsSchema = z.strictObject({
-  window: z.array(z.boolean()).max(20),
-  total: integer(0, 20),
-  success: integer(0, 20),
+  window: z.array(availabilityRound).max(windowSize),
+  rounds: integer(0, windowSize),
+  families: z.strictObject({ ipv4: familyStats, ipv6: familyStats }),
+  total: integer(0, 320),
+  success: integer(0, 320),
   rate: z.number().min(0).max(1),
   updatedAt: z.iso.datetime(),
-}).refine(
-  s => s.total === s.window.length
-    && s.success === s.window.filter(Boolean).length
-    && Math.abs(s.rate - (s.total > 0 ? s.success / s.total : 0)) <= 1e-9,
-  '可用率窗口统计不一致。',
-)
+}).refine(s => {
+  const counts = windowSummary(s.window)
+  return s.rounds === counts.rounds && s.total === counts.total && s.success === counts.success && Math.abs(s.rate - counts.rate) <= 1e-9
+    && entryFamilies.every(f => s.families[f].success === counts.families[f].success && s.families[f].total === counts.families[f].total
+      && s.families[f].state === counts.families[f].state && s.families[f].verificationError === counts.families[f].verificationError)
+}, '可用率窗口统计不一致。')
 export type AvailabilityStats = z.output<typeof availabilityStatsSchema>
 export const latestBasicQualitySchema = z.strictObject({
   available: z.boolean(),
@@ -160,7 +182,7 @@ export interface QualityReport extends Omit<AgentReport, 'results'> {
   createdAt: string; config: QualityConfig; targetDeviceId?: string | null; targetDeviceName?: string | null
   trigger?: 'manual' | 'schedule'
   scheduleKind?: 'basic' | 'ai'
-  results: (QualityRow & { name: string; sourceName: string })[]
+  results: (QualityRow & { name: string; sourceName: string; availability?: AvailabilitySummary | null })[]
 }
 export const probeCapabilities = z.object({
   protocolVersion: integer(1, 255), agentVersion: z.string().regex(/^\d{1,4}\.\d{1,4}\.\d{1,4}$/),

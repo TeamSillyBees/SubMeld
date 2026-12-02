@@ -10,6 +10,7 @@ import { useProject } from './project.tsx'
 
 export const reasonNames: Record<string, string> = {
   unavailable: '节点不可用', availability: '可用率不足', latency: '延迟过高', jitter: '抖动过高', loss: '丢包过高', bandwidth: '带宽不足',
+  ipv4: 'IPv4 入口未达标', ipv6: 'IPv6 入口未达标',
   platform: 'AI 入口或等级未达标', region: '出口地区不符', source: '订阅源已排除此节点', nameRegion: '标称地区不符', name: '名称或节点范围不符', limit: '超过保留名额', untested: '缺少测量',
 }
 type Metric = 'httpsMs' | 'jitterMs' | 'speedMbps' | 'availabilityPct'
@@ -39,7 +40,7 @@ function normalizeQualityCondition(next: QualityCondition): QualityCondition | u
   if (cleaned.untestedPolicy !== 'include') delete cleaned.untestedPolicy
   if (!cleaned.relaxWhenEmpty) delete cleaned.relaxWhenEmpty
   if (!cleaned.fallbackWhenEmpty) delete cleaned.fallbackWhenEmpty
-  for (const key of ['minAvailability', 'maxLatencyMs', 'maxJitterMs', 'minBandwidthMbps', 'maxLossRate', 'topN'] as const) {
+  for (const key of ['minAvailability', 'minIpv4Availability', 'minIpv6Availability', 'maxLatencyMs', 'maxJitterMs', 'minBandwidthMbps', 'maxLossRate', 'topN'] as const) {
     if (cleaned[key] == null) delete cleaned[key]
   }
   return Object.keys(cleaned).length ? cleaned : undefined
@@ -95,14 +96,14 @@ export function PoolQuality({ value, readings, deviceId, onDeviceChange, change 
 
   function threshold(
     label: string,
-    key: 'minAvailability' | 'maxLatencyMs' | 'maxJitterMs' | 'minBandwidthMbps' | 'maxLossRate',
+    key: 'minAvailability' | 'minIpv4Availability' | 'minIpv6Availability' | 'maxLatencyMs' | 'maxJitterMs' | 'minBandwidthMbps' | 'maxLossRate',
     max: number,
     metric?: Metric,
   ) {
-    const scale = key === 'maxLossRate' || key === 'minAvailability' ? 100 : 1
+    const scale = key === 'maxLossRate' || key.endsWith('Availability') ? 100 : 1
     const values = metric ? distribution[metric] : []
     const unit = scale === 100 ? '%' : key === 'minBandwidthMbps' ? 'Mbps' : 'ms'
-    const isLowerBound = key === 'minBandwidthMbps' || key === 'minAvailability'
+    const isLowerBound = key.startsWith('min')
     const n = q[key]
     const shown = n == null ? undefined : display(n * scale)
     const toStored = (val: number) => scale === 100 ? Number((val / scale).toFixed(4)) : display(val)
@@ -132,6 +133,7 @@ export function PoolQuality({ value, readings, deviceId, onDeviceChange, change 
   const activeAdvancedCount = [
     q.alive,
     q.minAvailability != null && q.minAvailability !== 0.8,
+    q.minIpv4Availability != null, q.minIpv6Availability != null,
     q.maxLatencyMs != null && q.maxLatencyMs !== 250,
     q.maxLossRate != null && q.maxLossRate !== 0.05,
     q.maxJitterMs != null,
@@ -148,6 +150,8 @@ export function PoolQuality({ value, readings, deviceId, onDeviceChange, change 
   const summaryParts = [
     q.alive && '仅可用',
     q.minAvailability != null && '可用率 ≥ ' + display(q.minAvailability * 100) + '%',
+    q.minIpv4Availability != null && 'IPv4 入口 ≥ ' + display(q.minIpv4Availability * 100) + '%',
+    q.minIpv6Availability != null && 'IPv6 入口 ≥ ' + display(q.minIpv6Availability * 100) + '%',
     q.maxLatencyMs != null && 'HTTPS ≤ ' + q.maxLatencyMs + ' ms',
     q.maxJitterMs != null && '抖动 ≤ ' + q.maxJitterMs + ' ms',
     q.minBandwidthMbps != null && '带宽 ≥ ' + q.minBandwidthMbps + ' Mbps',
@@ -204,6 +208,8 @@ export function PoolQuality({ value, readings, deviceId, onDeviceChange, change 
         <Toggle label="仅保留可用节点" checked={!!q.alive} onChange={alive => patch({ alive })} />
         <FieldGroup className="form-grid">
           {threshold('最低可用率（%）', 'minAvailability', 100, 'availabilityPct')}
+          {threshold('IPv4 入口最低可用率（%）', 'minIpv4Availability', 100)}
+          {threshold('IPv6 入口最低可用率（%）', 'minIpv6Availability', 100)}
           {threshold('最大 HTTPS 延迟（ms）', 'maxLatencyMs', 600000, 'httpsMs')}
           {threshold('最大抖动（ms）', 'maxJitterMs', 600000, 'jitterMs')}
           {threshold('最低带宽（Mbps）', 'minBandwidthMbps', 1000000, 'speedMbps')}

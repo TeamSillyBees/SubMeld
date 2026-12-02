@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Download, Network } from 'lucide-react'
 import { aiSkipReason, surfaces, surfaceNames } from '../shared/quality-options.ts'
-import type { AiReading, AvailabilityStats, LatestNodeQuality, QualityReport } from '../shared/quality.ts'
+import type { AiReading, QualityReport } from '../shared/quality.ts'
+import { entryFamilies, reportAvailability } from '../shared/availability.ts'
 import { getAiDisplayStatus, inferredExitRegion } from '../shared/quality-snapshot.ts'
-import { AiUnlockCell, AvailabilityReading, stateLabels } from './node-quality.tsx'
-import { useProject } from './project.tsx'
+import { AiUnlockCell, AvailabilityReading, entryStateLabels, stateLabels } from './node-quality.tsx'
 import { Badge, Button, Empty, NativeSelect, NativeSelectOption, Pager, SearchBox, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, downloadJson, usePage } from './ui.tsx'
 
 type Row = QualityReport['results'][number]
@@ -33,6 +33,7 @@ function exitLabel(row: Row) {
   return [region, row.exit?.ip].filter(Boolean).join(' · ')
 }
 function latencyError(row: Row) {
+  if (row.error === 'no_entry') return '本轮没有可测的代理入口。'
   if (row.error === 'info_node') return '已跳过订阅流量或到期提示条目。'
   if (row.error === 'invalid_node') return '独立核心无法加载此节点配置。'
   if (row.error === 'site_blocked') return '已完成延迟采样，但 Google 或 YouTube 真实内容校验失败（疑似伪造 204 或大包阻断）。'
@@ -53,7 +54,8 @@ function videoQualityLabel(s: NonNullable<Row['speed']>) {
 function Metrics({ values }: { values: [string, string][] }) {
   return <dl className="quality-metrics">{values.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
 }
-function NodeDetail({ row, availability, back }: { row: Row; availability?: AvailabilityStats | null; back: () => void }) {
+const failureNames = { connection: '连接失败', timeout: '超时', tls: 'TLS 错误', https: 'HTTPS 响应失败', unexpected_status: '非预期响应' }
+function NodeDetail({ row, back }: { row: Row; back: () => void }) {
   const heading = useRef<HTMLHeadingElement>(null)
   useLayoutEffect(() => {
     const body = heading.current?.closest('.workspace-dialog-body')
@@ -74,11 +76,14 @@ function NodeDetail({ row, availability, back }: { row: Row; availability?: Avai
       ['HTTPS 延迟中位数', ms(row.httpsMedianMs)],
       ['HTTPS 抖动', ms(row.jitterMs)],
       ['请求丢包率', loss(row.lossRate)],
-      ...(availability && availability.total > 0
-        ? [['历史可用率', `${Number((availability.rate * 100).toFixed(1))}%（${availability.success}/${availability.total} 次）`] as [string, string]]
-        : []),
     ]} />
-    {!!row.samples.length && <div><h4>各轮采样</h4><ol className="quality-samples">{row.samples.map((s, i) => <li key={i}>第 {i + 1} 轮 <span>TLS {ms(s.tlsMs)} · HTTPS {s.httpsMs === null ? s.httpStatus ?? '失败' : ms(s.httpsMs)}</span></li>)}</ol></div>}
+    <section><h4>请求可用率</h4><AvailabilityReading availability={reportAvailability(row)} infoNode={row.error === 'info_node'} /></section>
+    {row.entries && <Metrics values={entryFamilies.map(f => {
+      const e = row.entries![f]
+      return [f === 'ipv4' ? '本轮 IPv4 入口' : '本轮 IPv6 入口', e.state === 'tested'
+        ? e.ip + ' · ' + e.success + '/' + e.total + ' 次请求' + (e.verificationError ? ' · ' + latencyError({ ...row, error: e.verificationError }) : '') : entryStateLabels[e.state]]
+    })} />}
+    {!!row.samples.length && <div><h4>各次正式采样</h4><ol className="quality-samples">{row.samples.map((s, i) => <li key={i}>第 {i + 1} 次 · {s.entryFamily?.toUpperCase() ?? '入口未知'} <span>TLS {ms(s.tlsMs)} · HTTPS {s.httpsMs === null ? [s.failure && failureNames[s.failure], s.httpStatus].filter(Boolean).join(' ') || '失败' : ms(s.httpsMs)}</span></li>)}</ol></div>}
     {row.speed && <section><h4>流式下载</h4>
       <Metrics values={[
         ['平均速度', speed(row.speed.averageBps)],
@@ -111,10 +116,8 @@ function NodeDetail({ row, availability, back }: { row: Row; availability?: Avai
     </section>}
   </div>
 }
-export function ReportView({ report, latestRows }: { report: QualityReport; latestRows?: Record<string, LatestNodeQuality> }) {
-  const { quality } = useProject()
-  const latest = latestRows ?? (report.targetDeviceId ? quality.latest[report.targetDeviceId] : undefined)
-  const hasAvailability = Boolean(latest && report.results.some(r => (latest[r.key]?.availability?.total ?? 0) > 0))
+export function ReportView({ report }: { report: QualityReport }) {
+  const hasAvailability = report.config.basic !== false || report.results.some(r => r.availability)
   const [filter, setFilter] = useState('all')
   const [sort, setSort] = useState('latency')
   const [query, setQuery] = useState('')
@@ -143,7 +146,7 @@ export function ReportView({ report, latestRows }: { report: QualityReport; late
     && [row.name, row.sourceName, exitLabel(row)].some(v => v.toLowerCase().includes(query.trim().toLowerCase())))
     .sort((a, b) => sort === 'speed' ? (b.speed?.averageBps ?? -1) - (a.speed?.averageBps ?? -1) : (a.httpsMedianMs ?? Infinity) - (b.httpsMedianMs ?? Infinity))
   const [offset, setOffset] = usePage(rows.length, 20)
-  if (detail) return <NodeDetail row={detail} availability={latest?.[detail.key]?.availability} back={() => setDetail(null)} />
+  if (detail) return <NodeDetail row={detail} back={() => setDetail(null)} />
   return <div ref={resultList} className="quality-results">
     <div className="quality-heading"><div><h3 className="quality-title">检测结果</h3><p className="muted">可用 {available} / {report.results.length}{report.config.ai ? ' · ' + reviews + ' 个节点的 AI 结果需复核' : ' · AI 未检测'}{!report.config.bandwidth && ' · 下载未检测'}</p></div>
       <Button icon={Download} size="small" onClick={() => downloadJson('SubMeld-质量检测-' + report.jobId + '.json', report)}>导出 JSON</Button></div>
@@ -159,7 +162,7 @@ export function ReportView({ report, latestRows }: { report: QualityReport; late
     {rows.length ? <><Table className="mobile-table quality-table" scrollLabel="节点检测结果"><TableHeader><TableRow><TableHead>节点 / 出口</TableHead><TableHead>可用性</TableHead>{hasAvailability && <TableHead>可用率</TableHead>}<TableHead>HTTPS 延迟</TableHead>{report.config.bandwidth && <TableHead>平均下载</TableHead>}{report.config.ai && <TableHead>AI 解锁</TableHead>}<TableHead>详情</TableHead></TableRow></TableHeader>
       <TableBody>{rows.slice(offset, offset + 20).map(row => <TableRow key={row.key}><TableCell className="table-row-title"><strong translate="no">{row.name}</strong><small>{exitLabel(row) || row.sourceName}</small></TableCell>
         <TableCell mobileLabel="可用性"><Badge tone={row.error === 'info_node' ? 'neutral' : row.available ? 'success' : 'danger'}>{row.error === 'info_node' ? '提示条目' : row.available ? '可用' : '不可用'}</Badge></TableCell>
-        {hasAvailability && <TableCell mobileLabel="可用率"><AvailabilityReading availability={latest?.[row.key]?.availability} infoNode={row.error === 'info_node'} /></TableCell>}
+        {hasAvailability && <TableCell mobileLabel="可用率"><AvailabilityReading availability={reportAvailability(row)} infoNode={row.error === 'info_node'} /></TableCell>}
         <TableCell mobileLabel="HTTPS 延迟">{ms(row.httpsMedianMs)}</TableCell>
         {report.config.bandwidth && <TableCell mobileLabel="平均下载">{row.speed ? row.speed.stop === 'error' && !row.speed.bytes ? '下载失败' : speed(row.speed.averageBps) : '未检测'}</TableCell>}
         {report.config.ai && <TableCell mobileLabel="AI 解锁" data-col="ai"><AiUnlockCell ai={row.ai} exitRegion={row.exit?.region ?? inferredExitRegion(row)} skipped={row.aiSkipped} infoNode={row.error === 'info_node'} tested={false} /></TableCell>}

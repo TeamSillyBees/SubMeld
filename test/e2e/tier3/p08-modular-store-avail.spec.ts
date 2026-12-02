@@ -113,10 +113,10 @@ test.describe('T3-P08 Modular Probe x Latest Store x Availability x Group Eval (
       assert.equal(latest[usKey].basic?.available, true)
       assert.ok((latest[usKey].speed?.speedMbps ?? 0) > 100)
       assert.equal(latest[usKey].ai, null)
-      assertAvailabilityStats(latest[usKey].availability, 1, 1)
+      assertAvailabilityStats(latest[usKey].availability, 3, 3, 1)
       assert.equal(latest[jpKey].basic?.available, false)
       assert.equal(latest[jpKey].speed, null)
-      assertAvailabilityStats(latest[jpKey].availability, 0, 1)
+      assertAvailabilityStats(latest[jpKey].availability, 0, 3, 1)
 
       // Run 2: basic-only (both pass -> US speed preserved, JP availability rises to 1/2) (F3, F4) (F3, F5)
       assert.equal(
@@ -141,9 +141,9 @@ test.describe('T3-P08 Modular Probe x Latest Store x Availability x Group Eval (
       assert.equal(latest[usKey].basic?.httpsMs, 54)
       assert.ok((latest[usKey].speed?.speedMbps ?? 0) > 100, 'basic-only run must preserve previous speed')
       assert.equal(latest[usKey].ai, null)
-      assertAvailabilityStats(latest[usKey].availability, 2, 2)
+      assertAvailabilityStats(latest[usKey].availability, 6, 6, 2)
       assert.equal(latest[jpKey].basic?.available, true)
-      assertAvailabilityStats(latest[jpKey].availability, 1, 2)
+      assertAvailabilityStats(latest[jpKey].availability, 3, 6, 2)
 
       // Run 3: ai-only (samples: [] -> basic, speed, and availability preserved unchanged!) (F3, F4) (F3, F5)
       assert.equal(
@@ -168,17 +168,17 @@ test.describe('T3-P08 Modular Probe x Latest Store x Availability x Group Eval (
       assert.equal(latest[usKey].basic?.httpsMs, 54)
       assert.ok((latest[usKey].speed?.speedMbps ?? 0) > 100)
       assertThreeSurfaceAi(latest[usKey].ai?.results)
-      assertAvailabilityStats(latest[usKey].availability, 2, 2)
+      assertAvailabilityStats(latest[usKey].availability, 6, 6, 2)
 
       assert.equal(latest[jpKey].basic?.available, true)
       assert.equal(latest[jpKey].basic?.httpsMs, 76)
       assertThreeSurfaceAi(latest[jpKey].ai?.results)
-      assertAvailabilityStats(latest[jpKey].availability, 1, 2)
+      assertAvailabilityStats(latest[jpKey].availability, 3, 6, 2)
 
       // Verify SQLite persistence in quality-latest/<profileId>
       const dbDoc = harness.readDbDoc<LatestNodeQuality>(`quality-latest/${profileId}`, `${deviceId}/${usKey}`)
       assert.ok(dbDoc)
-      assertAvailabilityStats(dbDoc.availability, 2, 2)
+      assertAvailabilityStats(dbDoc.availability, 6, 6, 2)
       assertThreeSurfaceAi(dbDoc.ai?.results)
     } finally {
       await responder?.stop()

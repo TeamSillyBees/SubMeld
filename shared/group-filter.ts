@@ -1,6 +1,7 @@
 import type { FilteredNode, GroupMember, Pool } from './model.ts'
 import { compareQuality, latestQualitySnapshot, platformSurfaces, qualityValue, type LatestNodeQuality, type NodeQuality, type QualitySnapshot } from './quality-snapshot.ts'
 import { isSubscriptionNotice, surfaces } from './quality-options.ts'
+import { entryFamilies, isUnsupported } from './availability.ts'
 import { RE2JS } from 're2js'
 
 export const maxPatternLength = 256
@@ -60,7 +61,7 @@ export type QualityCondition = NonNullable<Pool['quality']>
 export function hasQualityConditions(q?: QualityCondition | null): boolean {
   if (!q) return false
   return Boolean(
-    q.alive || q.minAvailability != null || q.maxLatencyMs != null || q.maxLossRate != null || q.maxJitterMs != null ||
+    q.alive || q.minAvailability != null || q.minIpv4Availability != null || q.minIpv6Availability != null || q.maxLatencyMs != null || q.maxLossRate != null || q.maxJitterMs != null ||
     q.minBandwidthMbps != null || q.aiAll || q.aiSurfaces?.length || q.platforms?.length || q.aiPlatforms?.length ||
     q.exitRegions?.length || q.sortBy,
   )
@@ -68,6 +69,8 @@ export function hasQualityConditions(q?: QualityCondition | null): boolean {
 export const qualityPresets: Record<string, { name: string; condition: QualityCondition }> = {
   alive: { name: '可用节点', condition: { alive: true } },
   highAvailability: { name: '高可用率', condition: { minAvailability: 0.8 } },
+  ipv4: { name: 'IPv4 入口可用率', condition: { minIpv4Availability: 0.9 } },
+  ipv6: { name: 'IPv6 入口可用率', condition: { minIpv6Availability: 0.9 } },
   lowLatency: { name: '低延迟', condition: { alive: true, maxLatencyMs: 250, maxLossRate: 0.1 } },
   streaming: { name: '流畅视频', condition: { alive: true, minBandwidthMbps: 20, maxLossRate: 0.05 } },
   ai: { name: 'AI 网页', condition: { alive: true, maxLossRate: 0.3, platforms: ['chatgptWeb', 'gemini'] } },
@@ -86,11 +89,20 @@ export function qualityReason(q: QualityCondition, r?: NodeQuality, config?: Qua
     : undefined
   const platforms = config?.ai === false ? undefined : q.aiPlatforms
   const rate = r?.availabilityRate ?? (r?.availability && r.availability.total > 0 ? r.availability.rate : null)
-  const hasCriteria = q.alive || q.minAvailability != null || q.maxLatencyMs != null || q.maxLossRate != null || q.maxJitterMs != null || bandwidth != null || Boolean(reqSurfaces?.length) || Boolean(platforms?.length) || Boolean(q.exitRegions?.length)
+  const hasRate = q.minAvailability != null || q.minIpv4Availability != null || q.minIpv6Availability != null
+  const hasCriteria = q.alive || hasRate || q.maxLatencyMs != null || q.maxLossRate != null || q.maxJitterMs != null || bandwidth != null || Boolean(reqSurfaces?.length) || Boolean(platforms?.length) || Boolean(q.exitRegions?.length)
   if (!r) return hasCriteria ? 'untested' : null
-  if (!r.available && (q.alive || q.minAvailability == null) && hasCriteria) return 'unavailable'
+  if (!r.available && (q.alive || !hasRate) && hasCriteria) return 'unavailable'
   if (hasCriteria && r.exitRegion === 'CN' && !(q.exitRegions?.includes('CN') && !q.excludeExitRegions)) return 'region'
   if (q.minAvailability != null && rate != null && rate < q.minAvailability) return 'availability'
+  let missingFamily = false
+  for (const family of entryFamilies) {
+    const min = family === 'ipv4' ? q.minIpv4Availability : q.minIpv6Availability
+    if (min == null) continue
+    const stats = r.availability?.families[family]
+    if (isUnsupported(stats?.state) || stats?.total && stats.success / stats.total < min) return family
+    if (!stats?.total) missingFamily = true
+  }
   if (q.maxLatencyMs != null && r.httpsMs != null && r.httpsMs > q.maxLatencyMs) return 'latency'
   if (q.maxLossRate != null && r.lossRate != null && r.lossRate > q.maxLossRate) return 'loss'
   if (q.maxJitterMs != null && r.jitterMs != null && r.jitterMs > q.maxJitterMs) return 'jitter'
@@ -105,7 +117,7 @@ export function qualityReason(q: QualityCondition, r?: NodeQuality, config?: Qua
     q.maxJitterMs != null && r.jitterMs == null || bandwidth != null && r.speedMbps == null ||
     q.exitRegions?.length && !r.exitRegion
   if (missingBasicMetric && !r.available && rate != null) return 'unavailable'
-  if (q.minAvailability != null && rate == null || missingBasicMetric || reqSurfaces?.length && !r.reachable || levels.includes(null)) return 'untested'
+  if (q.minAvailability != null && rate == null || missingFamily || missingBasicMetric || reqSurfaces?.length && !r.reachable || levels.includes(null)) return 'untested'
   return null
 }
 export const funnelStages = ['source', 'name', 'performance', 'regionAi', 'limit'] as const

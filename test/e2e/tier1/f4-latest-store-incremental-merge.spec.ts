@@ -124,7 +124,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
         assert.ok(rec.basic?.available)
         assert.equal(rec.speed?.speedMbps, 110)
         assertThreeSurfaceAi(rec.ai?.results)
-        assertAvailabilityStats(rec.availability, 1, 1)
+        assertAvailabilityStats(rec.availability, 3, 3, 1)
       }
     } finally {
       await harness?.close()
@@ -162,7 +162,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       assert.ok(beforeRec?.basic)
       assert.equal(beforeRec.basic.httpsMs, 67)
       assert.equal(beforeRec.basic.exit?.region, 'JP')
-      assertAvailabilityStats(beforeRec.availability, 1, 1)
+      assertAvailabilityStats(beforeRec.availability, 3, 3, 1)
 
       const q2 = await harness.apiPost('/api/quality/queue', {
         targetDeviceId: ctx.deviceId,
@@ -182,7 +182,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       )
       const afterRec = unwrapLatestForDevice(afterAiRes.data, ctx.deviceId)[targetKey]
       assert.deepEqual(afterRec.basic, beforeRec.basic)
-      assertAvailabilityStats(afterRec.availability, 1, 1)
+      assertAvailabilityStats(afterRec.availability, 3, 3, 1)
       assert.deepEqual(afterRec.ai?.results, expectedAi)
     } finally {
       await harness?.close()
@@ -230,7 +230,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       const rec2 = unwrapLatestForDevice(afterBasicRes.data, ctx.deviceId)[targetKey]
       assert.deepEqual(rec2.ai?.results, expectedAi)
       assert.equal(rec2.basic?.httpsMs, 97)
-      assertAvailabilityStats(rec2.availability, 1, 1)
+      assertAvailabilityStats(rec2.availability, 3, 3, 1)
     } finally {
       await harness?.close()
       await subServer?.close()
@@ -261,7 +261,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
         ctx.deviceId,
       )[targetKey]
       assert.equal(latest.speed?.speedMbps, 120)
-      assertAvailabilityStats(latest.availability, 1, 1)
+      assertAvailabilityStats(latest.availability, 3, 3, 1)
 
       const q2 = await harness.apiPost('/api/quality/queue', {
         targetDeviceId: ctx.deviceId,
@@ -277,7 +277,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       )[targetKey]
       assert.equal(latest.basic?.httpsMs, 72)
       assert.equal(latest.speed?.speedMbps, 120)
-      assertAvailabilityStats(latest.availability, 2, 2)
+      assertAvailabilityStats(latest.availability, 6, 6, 2)
 
       const q3 = await harness.apiPost('/api/quality/queue', {
         targetDeviceId: ctx.deviceId,
@@ -293,7 +293,7 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       )[targetKey]
       assert.equal(latest.basic?.httpsMs, 47)
       assert.equal(latest.speed?.speedMbps, 240)
-      assertAvailabilityStats(latest.availability, 3, 3)
+      assertAvailabilityStats(latest.availability, 9, 9, 3)
     } finally {
       await harness?.close()
       await subServer?.close()
@@ -339,11 +339,11 @@ test.describe('Tier 1 — F4: Per-Probe Latest Quality Store & Incremental Merge
       assert.equal(recA.basic?.available, true)
       assert.equal(recA.basic?.httpsMs, 42)
       assertThreeSurfaceAi(recA.ai?.results)
-      assertAvailabilityStats(recA.availability, 1, 1)
+      assertAvailabilityStats(recA.availability, 3, 3, 1)
 
       assert.equal(recB.basic?.available, false)
       assert.equal(recB.ai, null)
-      assertAvailabilityStats(recB.availability, 0, 1)
+      assertAvailabilityStats(recB.availability, 0, 3, 1)
     } finally {
       await harness?.close()
       await subServer?.close()

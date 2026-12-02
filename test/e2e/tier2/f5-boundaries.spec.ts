@@ -103,7 +103,7 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       }
       const midLatest = await harness.apiGet(`/api/quality/latest?deviceId=${deviceId}`)
       expect(midLatest.status).toBe(200)
-      assertAvailabilityStats(unwrapLatestForDevice(midLatest.data, deviceId)[nodeKey]?.availability, 0, 5)
+      assertAvailabilityStats(unwrapLatestForDevice(midLatest.data, deviceId)[nodeKey]?.availability, 0, 10, 5)
 
       for (let i = 0; i < 20; i++) {
         await runBasicCheck(harness, probe, deviceId, [nodeKey], () => ({ latencyMs: 50 }))
@@ -111,8 +111,8 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       const finalLatest = await harness.apiGet(`/api/quality/latest?deviceId=${deviceId}`)
       expect(finalLatest.status).toBe(200)
       const finalRec = unwrapLatestForDevice(finalLatest.data, deviceId)[nodeKey]
-      assertAvailabilityStats(finalRec?.availability, 20, 20)
-      expect(finalRec?.availability?.window).toEqual(Array.from({ length: 20 }, () => true))
+      assertAvailabilityStats(finalRec?.availability, 40, 40, 20)
+      expect(finalRec?.availability?.window).toEqual(Array.from({ length: 20 }, () => ({ success: 2, total: 2 })))
     } finally {
       await harness.close()
     }
@@ -160,9 +160,9 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       const latestRes = await harness.apiGet(`/api/quality/latest?deviceId=${deviceId}`)
       expect(latestRes.status).toBe(200)
       const rec = unwrapLatestForDevice(latestRes.data, deviceId)[nodeKey]
-      assertAvailabilityStats(rec?.availability, 15, 20)
-      expect(rec?.availability?.window.slice(0, 15).every(Boolean)).toBe(true)
-      expect(rec?.availability?.window.slice(15).every(v => !v)).toBe(true)
+      assertAvailabilityStats(rec?.availability, 30, 40, 20)
+      expect(rec?.availability?.window.slice(0, 15).every(r => r.success === 2 && r.total === 2)).toBe(true)
+      expect(rec?.availability?.window.slice(15).every(r => r.success === 0 && r.total === 2)).toBe(true)
 
       const check80 = await harness.apiPost<CheckResponseDto>('/api/check', {})
       expect(check80.status).toBe(200)
@@ -379,10 +379,10 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       const latestRes = await harness.apiGet(`/api/quality/latest?deviceId=${deviceId}`)
       expect(latestRes.status).toBe(200)
       const records = unwrapLatestForDevice(latestRes.data, deviceId)
-      assertAvailabilityStats(records[k100]?.availability, 20, 20)
-      assertAvailabilityStats(records[k080]?.availability, 16, 20)
-      assertAvailabilityStats(records[k789]?.availability, 15, 19)
-      assertAvailabilityStats(records[k000]?.availability, 0, 20)
+      assertAvailabilityStats(records[k100]?.availability, 40, 40, 20)
+      assertAvailabilityStats(records[k080]?.availability, 32, 40, 20)
+      assertAvailabilityStats(records[k789]?.availability, 30, 38, 19)
+      assertAvailabilityStats(records[k000]?.availability, 0, 40, 20)
 
       const thresholds: Array<{ minAvailability: number; expectedNames: string[] }> = [
         { minAvailability: 0, expectedNames: ['🇺🇸 N_100', '🇺🇸 N_080', '🇺🇸 N_789', '🇺🇸 N_000'] },
@@ -503,7 +503,7 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       expect(recs1[invalidKey]?.basic?.error).toBe('invalid_node')
       expect(recs1[invalidKey]?.availability).toBeNull()
 
-      assertAvailabilityStats(recs1[validKey]?.availability, 1, 1)
+      assertAvailabilityStats(recs1[validKey]?.availability, 2, 2, 1)
 
       // Subsequent invalid_node check on Node-Valid must NOT mutate or degrade its prior 1/1 availability
       await runBasicCheck(harness, probe, deviceId, [validKey], () => ({ error: 'invalid_node' }))
@@ -511,7 +511,7 @@ test.describe('Tier 2 — F5 Multi-Check Availability Boundaries', () => {
       expect(latest2.status).toBe(200)
       const recs2 = unwrapLatestForDevice(latest2.data, deviceId)
       expect(recs2[validKey]?.basic?.error).toBe('invalid_node')
-      assertAvailabilityStats(recs2[validKey]?.availability, 1, 1)
+      assertAvailabilityStats(recs2[validKey]?.availability, 2, 2, 1)
     } finally {
       await harness.close()
     }

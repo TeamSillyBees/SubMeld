@@ -616,8 +616,13 @@ export function NodesPage() {
   const { state, view, route, save, call, reload, notify, quality } = useProject()
   const [sort, setSort] = useSearchValue('sort')
   const [presetId, setPreset] = useSearchValue('quality')
+  const [minPct, setMinPct] = useSearchValue('entryRate', '90')
   const [probeParam, setProbeParam] = useSearchValue('probe')
-  const preset = Object.hasOwn(qualityPresets, presetId) ? qualityPresets[presetId] : undefined
+  const familyFilter = presetId === 'ipv4' || presetId === 'ipv6'
+  const threshold = Number.isFinite(Number(minPct)) ? Math.max(0, Math.min(100, Number(minPct))) : 90
+  const preset = familyFilter ? { name: qualityPresets[presetId].name,
+    condition: presetId === 'ipv4' ? { minIpv4Availability: threshold / 100 } : { minIpv6Availability: threshold / 100 } }
+    : Object.hasOwn(qualityPresets, presetId) ? qualityPresets[presetId] : undefined
   const reverse = sort.startsWith('-')
   const key = reverse ? sort.slice(1) : sort
   const sortKey = Object.hasOwn(qualitySortLabels, key) ? key as QualitySort : null
@@ -635,7 +640,8 @@ export function NodesPage() {
   }, [quality.devices, quality.latest, quality.deviceNames])
   const activeDeviceId = useMemo(() => {
     if (probeParam && probeOptions.some(p => p.id === probeParam)) return probeParam
-    return Object.keys(quality.latest)[0] ?? quality.devices[0]?.id ?? ''
+    return quality.devices.find(d => d.status !== 'offline' && quality.latest[d.id])?.id
+      ?? quality.devices.find(d => quality.latest[d.id])?.id ?? Object.keys(quality.latest)[0] ?? quality.devices[0]?.id ?? ''
   }, [probeParam, probeOptions, quality.latest, quality.devices])
   const activeSnapshot = useMemo(() => quality.snapshotFor(activeDeviceId), [quality, activeDeviceId])
   const readings = activeSnapshot?.rows
@@ -771,7 +777,9 @@ export function NodesPage() {
       </div>
       <div className="actions"><NativeSelect aria-label="节点质量筛选" value={preset?.name ? presetId : ''} onChange={e => { setPreset(e.target.value); setOffset(0); setSelected([]) }}>
         <NativeSelectOption value="">不限质量</NativeSelectOption>{Object.entries(qualityPresets).map(([id, p]) => <NativeSelectOption key={id} value={id}>{p.name}</NativeSelectOption>)}
-      </NativeSelect><Button size="small" icon={Plus} disabled={busy || awaitingQuality || !nodes.some(n => n.kept)} onClick={savePool}>保存为代理组筛选池</Button></div>
+      </NativeSelect>{familyFilter && <Field label="入口最低可用率（%）"><Input type="number" min={0} max={100} step="any" value={minPct}
+        onChange={e => { setMinPct(e.target.value); setOffset(0); setSelected([]) }} /></Field>}
+      <Button size="small" icon={Plus} disabled={busy || awaitingQuality || !nodes.some(n => n.kept)} onClick={savePool}>保存为代理组筛选池</Button></div>
     </div>
     {activeSource && <SourcePolicy key={activeSource.id} source={activeSource} busy={busy} saveFilter={saveFilter} />}
     <Panel className="node-detail" title={<>节点明细 <span className="soft-count">共 {formatNumber(raw)}</span> <Badge tone="success">保留 {formatNumber(retained)}</Badge> <Badge>排除 {formatNumber(excluded)}</Badge>

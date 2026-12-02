@@ -1,5 +1,8 @@
 import type { Store } from './store.ts'
 import { surfaces } from '../shared/quality-options.ts'
+import { appendRound, availabilitySummary, requestRound, windowSummary } from '../shared/availability.ts'
+import { latencySample, latestBasicQualitySchema, type AvailabilityStats, type LatestNodeQuality } from '../shared/quality.ts'
+import { latestBasicReading } from './quality.ts'
 
 export interface CleanupSummary {
   updated: number
@@ -110,10 +113,57 @@ function cleanLatest(record: unknown): boolean {
   return true
 }
 
+// Only retained raw reports can supply request counts. The new latest window outlives report retention.
+function migrateAvailability(store: Store, profileId: string) {
+  const reportSpace = `quality-reports/${profileId}` as const
+  const latestSpace = `quality-latest/${profileId}` as const
+  const jobs = new Map(store.list(`quality-jobs/${profileId}` as const))
+  const reports = store.list(reportSpace)
+    .filter(([, r]) => r && Array.isArray(r.results) && typeof r.finishedAt === 'string')
+    .map(([id, report]) => ({ id, report, at: jobs.get(id)?.finishedAt ?? report.finishedAt }))
+    .sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+  const windows = new Map<string, AvailabilityStats>()
+  const basic = new Map<string, LatestNodeQuality['basic']>()
+  let updated = 0
+  for (const { id, report, at } of reports) {
+    const device = report.targetDeviceId ?? jobs.get(id)?.targetDeviceId
+    let changed = false
+    for (const row of report.results) {
+      if (!row || typeof row.key !== 'string' || !Array.isArray(row.samples)) continue
+      const key = device + '/' + row.key
+      const round = report.config?.basic !== false && row.samples.every(s => latencySample.safeParse(s).success) ? requestRound(row) : null
+      if (device && round) {
+        windows.set(key, appendRound(windows.get(key), round, at))
+        const reading = latestBasicQualitySchema.safeParse(latestBasicReading(row, row.name, at))
+        if (reading.success) basic.set(key, reading.data)
+      }
+      if (row.availability !== undefined) continue
+      row.availability = device ? availabilitySummary(windows.get(key)) : round ? windowSummary([round]) : null
+      changed = true
+    }
+    if (changed) { store.set(reportSpace, id, report); updated++ }
+  }
+  for (const [key, record] of store.list(latestSpace)) {
+    if (!record) continue
+    const stats = windows.get(key)
+    windows.delete(key)
+    if (record.availability?.rounds !== undefined || (!stats && !record.availability)) continue
+    store.set(latestSpace, key, { ...record, basic: record.basic ?? basic.get(key) ?? null, availability: stats ?? null })
+    updated++
+  }
+  for (const [key, availability] of windows) {
+    const split = key.indexOf('/')
+    store.set(latestSpace, key, { deviceId: key.slice(0, split), nodeKey: key.slice(split + 1), basic: basic.get(key) ?? null, speed: null, ai: null, availability })
+    updated++
+  }
+  return updated
+}
+
 export function cleanupLegacyQualityData(store: Store): CleanupSummary {
   return store.transaction(() => {
     let updated = 0
     let removed = 0
+    const legacyAvailability = new Set<string>()
     for (const [space, key, doc] of store.all()) {
       if (space.startsWith('quality-device/')) {
         if (key === 'registration' || key === 'next') {
@@ -123,6 +173,8 @@ export function cleanupLegacyQualityData(store: Store): CleanupSummary {
         continue
       }
       if (space.startsWith('quality-reports/')) {
+        if (isRecord(doc) && Array.isArray(doc.results) && doc.results.some(r =>
+          isRecord(r) && r.availability === undefined && Array.isArray(r.samples) && r.samples.length)) legacyAvailability.add(space.slice('quality-reports/'.length))
         if (cleanReport(doc)) {
           store.set(space, key, doc)
           updated++
@@ -130,6 +182,7 @@ export function cleanupLegacyQualityData(store: Store): CleanupSummary {
         continue
       }
       if (space.startsWith('quality-latest/')) {
+        if (isRecord(doc) && isRecord(doc.availability) && doc.availability.rounds === undefined) legacyAvailability.add(space.slice('quality-latest/'.length))
         if (cleanLatest(doc)) {
           store.set(space, key, doc)
           updated++
@@ -187,6 +240,7 @@ export function cleanupLegacyQualityData(store: Store): CleanupSummary {
         }
       }
     }
+    for (const profile of legacyAvailability) updated += migrateAvailability(store, profile)
     return { updated, removed }
   })
 }

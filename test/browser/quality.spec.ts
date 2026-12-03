@@ -147,8 +147,8 @@ test('selects across pages, pairs the PC probe, verifies unified AI & availabili
     await expect(firstAiItems.nth(2).locator('[data-slot="badge"]')).toHaveAttribute('data-tone', 'danger')
     await expect(firstAiItems.nth(2).locator('[data-slot="badge"]')).toHaveText('受限')
     await expect(firstAiItems.nth(3)).toContainText('Antigravity')
-    await expect(firstAiItems.nth(3).locator('[data-slot="badge"]')).toHaveAttribute('data-tone', 'danger')
-    await expect(firstAiItems.nth(3).locator('[data-slot="badge"]')).toHaveText('受限')
+    await expect(firstAiItems.nth(3).locator('[data-slot="badge"]')).toHaveAttribute('data-tone', 'success')
+    await expect(firstAiItems.nth(3).locator('[data-slot="badge"]')).toHaveText('HK')
 
     await capture('results-mobile')
     await page.setViewportSize({ width: 1440, height: 940 })

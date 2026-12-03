@@ -412,8 +412,8 @@ test('Gemini stops on fragmented page markers and follows at most one same-origi
   assert.deepEqual(redirects.splice(0), ['/', '/app'])
   assert.equal(gemini.state, 'reachable')
   assert.equal(gemini.providerRegion, 'HK')
-  assert.equal(antigravity.state, 'region_restricted')
-  assert.equal(antigravity.evidence, 'region_policy')
+  assert.equal(antigravity.state, 'reachable')
+  assert.equal(antigravity.evidence, 'web_entry')
   assert.equal(antigravity.providerRegion, 'HK')
   assert.ok(closed)
   assert.equal(traceCalls, 2)
@@ -1278,8 +1278,7 @@ test('googleRegion parses batchexecute SWML locations, SOCS cookies prevent cons
   assert.equal(googleRegion(')]}\'\n\n[["wrb.fr","K4WWud","[[\\"C\\\\u00f4te d\\\\u0027Ivoire\\",\\"SWML_DESCRIPTION_FROM_YOUR_INTERNET_ADDRESS\\"]]"]]'), 'CI')
   assert.equal(googleRegion('[["wrb.fr","K4WWud","[[\\"USA\\"]]"]]'), 'US')
 
-  // Decoupled region policy: HK/MO allowed on Gemini, restricted on Antigravity; CN/RU/SY restricted on both
-  for (const code of ['CN', 'HK', 'MO', 'RU', 'BY', 'IR', 'KP', 'CU', 'SY']) {
+  for (const code of ['CN', 'RU', 'BY', 'IR', 'KP', 'CU', 'SY']) {
     assert.ok(unlistedRegions.Antigravity.has(code), `${code} must be in unlistedRegions.Antigravity`)
   }
   assert.equal(unlistedRegions.Gemini.has('HK'), false)
@@ -1291,30 +1290,33 @@ test('googleRegion parses batchexecute SWML locations, SOCS cookies prevent cons
     state: 'network_error', evidence: 'network', httpStatus: null, needsReview: false, providerRegion: 'JP',
   })
   // 2. /sorry bot_challenge takes priority even if region is restricted
-  assert.deepEqual(classify('antigravity', page(302, '', 'https://www.google.com/sorry/index'), 'HK', 'HK'), {
-    state: 'degraded_challenge', evidence: 'bot_challenge', httpStatus: 302, needsReview: false, providerRegion: 'HK',
+  assert.deepEqual(classify('antigravity', page(302, '', 'https://www.google.com/sorry/index'), 'CN', 'CN'), {
+    state: 'degraded_challenge', evidence: 'bot_challenge', httpStatus: 302, needsReview: false, providerRegion: 'CN',
   })
   assert.equal(classify('antigravity', page(403, 'Our systems have detected unusual traffic from your computer network.')).evidence, 'bot_challenge')
   // 3. 451 / region_denied
-  assert.equal(classify('antigravity', page(451), 'US', 'US').evidence, 'region_denied')
+  assert.equal(classify('antigravity', page(451), 'HK', 'HK').evidence, 'region_denied')
   assert.equal(classify('antigravity', page(200, '<p>Your current account is not eligible because it is not currently available in your location.</p>')).evidence, 'region_denied')
   assert.equal(classify('antigravity', page(302, '', 'https://ai.google.dev/gemini-api/docs/available-regions')).evidence, 'region_denied')
   // 4. Missing providerRegion -> unknown / region_unconfirmed
   assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), 'JP', null), {
     state: 'unknown', evidence: 'region_unconfirmed', httpStatus: 200, needsReview: true, providerRegion: null,
   })
-  // 5. unlistedRegions.Antigravity -> region_restricted / region_policy (even if Gemini allows HK)
-  assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), 'HK', 'HK'), {
-    state: 'region_restricted', evidence: 'region_policy', httpStatus: 200, needsReview: false, providerRegion: 'HK',
+  // 5. Antigravity has its own region policy. Gemini lists Andorra.
+  assert.equal(unlistedRegions.Gemini.has('AD'), false)
+  assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), 'AD', 'AD'), {
+    state: 'region_restricted', evidence: 'region_policy', httpStatus: 200, needsReview: false, providerRegion: 'AD',
   })
   // 6. region_disagrees when exitRegion differs from providerRegion
   assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), 'HK', 'JP'), {
     state: 'reachable', evidence: 'region_disagrees', httpStatus: 200, needsReview: false, providerRegion: 'JP',
   })
   // 7. web_entry when region matches and is allowed
-  assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), 'JP', 'JP'), {
-    state: 'reachable', evidence: 'web_entry', httpStatus: 200, needsReview: false, providerRegion: 'JP',
-  })
+  for (const region of ['HK', 'MO', 'JP']) {
+    assert.deepEqual(classify('antigravity', page(200, '<title>Google Antigravity</title>'), region, region), {
+      state: 'reachable', evidence: 'web_entry', httpStatus: 200, needsReview: false, providerRegion: region,
+    })
+  }
 
   // inspectPlatforms integration: SOCS cookie, single Gemini page fetch, batchexecute fallback, and gateway checks
   let scenario: 'batch_fallback_hk' | 'consent_fallback_us' | 'gateway_down' | 'gateway_401' | 'embedded_region' = 'batch_fallback_hk'
@@ -1347,15 +1349,15 @@ test('googleRegion parses batchexecute SWML locations, SOCS cookies prevent cons
     throw new Error('Unexpected URL: ' + input)
   })
 
-  // Case A: Gemini page omits region -> batchexecute returns Hong Kong -> Gemini reachable (HK), Antigravity region_restricted (region_policy)
+  // Case A: Both entries are reachable when batchexecute identifies Hong Kong.
   const hkRes = await inspectPlatforms({ port: 1, password: 'fixture' }, 'HK', AbortSignal.timeout(3000))
   assert.equal(seen.geminiPage, 1)
   assert.equal(seen.batch, 1)
   assert.ok(seen.cookies.every(c => c.includes('SOCS=')))
   assert.equal(hkRes.gemini.state, 'reachable')
   assert.equal(hkRes.gemini.providerRegion, 'HK')
-  assert.equal(hkRes.antigravity.state, 'region_restricted')
-  assert.equal(hkRes.antigravity.evidence, 'region_policy')
+  assert.equal(hkRes.antigravity.state, 'reachable')
+  assert.equal(hkRes.antigravity.evidence, 'web_entry')
   assert.equal(hkRes.antigravity.providerRegion, 'HK')
 
   // Case B: Gemini redirects to consent -> batchexecute returns US -> Antigravity reachable (region_disagrees vs JP), Gemini stays consent_redirect

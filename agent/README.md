@@ -61,7 +61,7 @@ sudo submeld-probe install
 
 - **ChatGPT** 分别记录合规接口和移动网关。移动网关返回 403 时，只有命中已知的未签名网关 JSON 提示才记为入口可达。地区拒绝、机房限制和浏览器验证各有独立判据。[ChatGPT 支持地区](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries)
 - **Gemini Web** 测量个人账号的网页入口。探针附带 `SOCS` 同意 Cookie 并最多跟随一次同域 `/app` 跳转，读到产品标题和 Google 地区标记后即停止下载；若未提取到地区则补发 `batchexecute` (`K4WWud`) 获取 Google 认定地区。异常流量验证和同意页分别记录。Gemini API 的可用地区由 Google 单独列出。[网页版支持地区](https://support.google.com/gemini/answer/13575153?hl=en) · [API 支持地区](https://ai.google.dev/gemini-api/docs/available-regions)
-- **Antigravity** 同时探测入口页 `https://antigravity.google/` 与网关 `https://daily-cloudcode-pa.googleapis.com/` 的 TLS/HTTP 可达性，并复用同轮 Google 认定地区对照独立不可用地区表（包含 CN、HK、MO、RU、BY、IR、KP、CU、SY 等）判定地区合规与分流差异。[Antigravity 地理可用性](https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability) · [网络允许列表](https://antigravity.google/docs/enterprise)
+- **Antigravity** 逐节点探测入口页 `https://antigravity.google/` 和网关 `https://daily-cloudcode-pa.googleapis.com/`，并将同轮 Google 识别的地区与探针内置的 Antigravity 不可用地区表核对。香港（HK）和澳门（MO）已列入官方可用地区，探针会根据实际响应判定入口状态。[Antigravity 地理可用性](https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability) · [网络允许列表](https://antigravity.google/docs/enterprise)
 
 全入口可达、部分入口可达、需要浏览器验证、地区受限、封禁或连接失败分别计 3、2、1、0、−1 分。Web 遇到验证而 API 可达时记 2 分。地区受限加浏览器验证记 0 分。可达与地区受限并存时，保留各入口读数并将平台等级留空。
 

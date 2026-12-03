@@ -72,13 +72,15 @@ export function countryFromLocation(value: unknown): string | null {
   return null
 }
 
-// Consumer availability, checked 2026-11-23 / 2026-11-25. Compare only with the provider's own region signal.
+// Consumer availability for ChatGPT and Gemini, checked 2026-11-23 / 2026-11-25.
+// Compare only with the provider's own region signal.
 // https://help.openai.com/en/articles/7947663
 // https://support.google.com/gemini/answer/13575153 (personal accounts)
-// https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability
 // https://ai.google.dev/gemini-api/docs/available-regions
 export const unlistedRegions = {
   ChatGPT: new Set('AI AQ AS BQ BV BY CC CK CN CU CW CX EH FK GG GI GS GU HK HM IM IO IR JE KP MO MP MS NF NU PN PR RU SX SY TC TK UM VE VG VI XK'.split(' ')),
   Gemini: new Set('AF BV BY CN CU IR KP RU SY'.split(' ')),
-  Antigravity: new Set('AD AF AX BV BY CN CU GF GP HK IR KP MC MD MF MM MO MQ PF RE RU SJ SM SX SY TF VA YT'.split(' ')),
+  // Complement of the 224 listed regions, checked 2026-12-03.
+  // https://antigravity.google/docs/faq#what-is-google-antigravitys-geographical-availability
+  Antigravity: new Set('AD AF AX BV BY CN CU GF GP IR KP MC MD MF MM MQ PF RE RU SJ SM SX SY TF VA YT'.split(' ')),
 }
